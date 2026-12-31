@@ -4,6 +4,7 @@
 
 use crate::appear::Fade;
 use crate::counted::counted;
+use crate::frame::{fades, Fades, Page, Pictures, GAP, NARROWEST, OPENING, PADDING};
 use crate::photos::Place;
 use crate::review::{date, version_color};
 use crate::theme::alpha;
@@ -12,10 +13,6 @@ use crate::{icons::Icon, Rect};
 use memories_engine::{Fields, PhotoId, Scene, Step, Union, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
-
-/// Seconds to appear, and then for the pictures.
-const OPENING: f64 = 0.2;
-const PICTURES: f64 = 0.15;
 
 pub const CLOSE: Id = crate::widgets::Id(1750);
 pub const BACK: Id = crate::widgets::Id(1751);
@@ -38,8 +35,6 @@ pub const PHOTOS: Id = crate::widgets::Id(1800);
 const MOST_PHOTOS: usize = 90;
 
 /// Logical pixels.
-const PADDING: f32 = 12.0;
-const GAP: f32 = 8.0;
 const ROW: f32 = 56.0;
 /// Of the tree, if it is beside the photos.
 const TREE: f32 = 320.0;
@@ -113,7 +108,7 @@ pub struct Merges {
     saving: Option<Arc<Fields>>,
     pub places: Vec<Place>,
     fade: Fade,
-    pictures: f32,
+    pictures: Pictures,
 }
 
 /// The groups that something was merged into, by name.
@@ -134,6 +129,8 @@ pub fn first(scene: &Scene) -> Option<u32> {
     merged(&scene.snapshot.fields).first().map(|value| value.id)
 }
 
+fades!(Merges);
+
 impl Merges {
     pub fn new(scene: &Scene, value: u32) -> Self {
         let mut out = Self {
@@ -153,7 +150,7 @@ impl Merges {
             saving: None,
             places: Vec::new(),
             fade: Fade::new(OPENING),
-            pictures: 0.0,
+            pictures: Pictures::default(),
         };
         out.renew(scene);
         // That is what one wants to know.
@@ -233,38 +230,14 @@ impl Merges {
         self.chosen.retain(|photo| now.binary_search(photo).is_ok());
     }
 
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
-    /// Nothing behind it can be seen.
-    pub fn covers(&self) -> bool {
-        self.fade.is_open() && self.fade.shown() == 1.0
-    }
-
-    pub fn shown(&self) -> f32 {
-        self.fade.shown()
-    }
-
     pub fn pictures(&self) -> f32 {
-        self.pictures
+        self.pictures.shown()
     }
 
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
         let moving = self.fade.update(seconds);
-        let goal = self.covers() as u32 as f32;
-        let step = (seconds / PICTURES) as f32;
-        self.pictures = (self.pictures + step).min(goal);
-        moving || self.pictures != goal
+        self.pictures.update(self.covers(), seconds) || moving
     }
 
     fn show(&mut self, branch: usize) {
@@ -386,37 +359,15 @@ impl Merges {
         inside: Rect,
     ) -> Option<Act> {
         self.places.clear();
-        ui.surface(window, 0.0);
-        ui.steady = true;
-        let window_scale = ui.scale;
-        // Everything has to be there, so all of it is smaller in a tiny window.
         let least = 2.0 * PADDING + 4.0 * (TARGET + GAP) + 3.0 * (ROW + GAP) + PHOTO;
-        ui.scale = ui.scale.min(inside.h / least).min(inside.w / 320.0);
-        let s = ui.scale;
-        let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
-        let (left, right) = (inside.x + padding, inside.x + inside.w - padding);
-        let top = inside.y + padding;
-        let mut act = None;
-
-        let close = Rect::new(right - target, top, target, target);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
-            act = Some(Act::Close);
-        }
-        let mut x = left;
+        let mut page = Page::begin(ui, CLOSE, window, inside, [NARROWEST, least]);
+        let mut act = page.closed.then_some(Act::Close);
         let now = self.all.iter().position(|id| *id == self.value);
         if self.all.len() > 1 {
-            for (id, label, next) in [(BACK, "←", false), (NEXT, "→", true)] {
-                let possible = match next {
-                    true => now.is_none_or(|now| now + 1 < self.all.len()),
-                    false => now.is_some_and(|now| now > 0),
-                };
-                let rect = Rect::new(x, top, target, target);
-                if possible && ui.button(id, rect, None, label, false) {
-                    act = Some(Act::Turn(next));
-                }
-                // They stay where they are, or one would press the wrong one.
-                x += target + gap;
-            }
+            let before = now.is_some_and(|now| now > 0);
+            let after = now.is_none_or(|now| now + 1 < self.all.len());
+            let turn = page.arrows(ui, [BACK, NEXT], [before, after]);
+            act = turn.map(Act::Turn).or(act);
         }
         let others = self.branches.len().saturating_sub(1);
         let title = match self.name.as_str() {
@@ -435,8 +386,10 @@ impl Merges {
             true => format!("{note}  ·  Not saved yet"),
             false => note,
         };
-        let middle = top + target / 2.0;
-        ui.two_lines(x + 4.0 * s, middle, close.x - x - 2.0 * gap, &title, &note);
+        page.title(ui, &title, &note);
+        let s = ui.scale;
+        let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
+        let (left, right) = (page.left, page.right);
 
         // From below.
         let buttons = self.buttons();
@@ -458,12 +411,7 @@ impl Merges {
             }
         }
 
-        let area = Rect::new(
-            left,
-            top + target + gap,
-            right - left,
-            start - top - target - 2.0 * gap,
-        );
+        let area = Rect::new(left, page.y, right - left, start - page.y - gap);
         let wide = area.w > (TREE + 300.0) * s;
         let (tree, photos) = if wide {
             let tree = Rect {
@@ -482,8 +430,7 @@ impl Merges {
         };
         act = self.draw_tree(ui, tree).or(act);
         act = self.draw_photos(ui, scene, photos).or(act);
-        ui.steady = false;
-        ui.scale = window_scale;
+        page.end(ui);
         act
     }
 

@@ -3,6 +3,7 @@
 
 use crate::appear::Fade;
 use crate::counted::counted;
+use crate::frame::{fades, Fades, Page, Pictures, GAP, OPENING, PADDING};
 use crate::overlay::bytes;
 use crate::photos::Place;
 use crate::theme::{alpha, contrast, mix, rgb, Color, Theme};
@@ -11,10 +12,6 @@ use crate::{icons::Icon, Rect};
 use memories_engine::{Criterion, PhotoId, Picture, Progress, Removal, Removed, Review, Version};
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// Seconds to appear, and then for the pictures.
-const OPENING: f64 = 0.2;
-const PICTURES: f64 = 0.15;
 
 const CLOSE: Id = crate::widgets::Id(1400);
 const BACK: Id = crate::widgets::Id(1401);
@@ -35,8 +32,6 @@ const FILES: Id = crate::widgets::Id(1420);
 const MOST_FILES: usize = 60;
 
 /// Logical pixels.
-const PADDING: f32 = 12.0;
-const GAP: f32 = 8.0;
 const LINE: f32 = 17.0;
 /// Of the text about a file.
 const TEXT: f32 = 188.0;
@@ -140,8 +135,10 @@ pub struct Reviewing {
     pub places: Vec<Place>,
     fade: Fade,
     /// How visible the pictures are, which come when everything else is there.
-    pictures: f32,
+    pictures: Pictures,
 }
+
+fades!(Reviewing);
 
 impl Reviewing {
     pub fn new(only: Option<PhotoId>) -> Self {
@@ -157,45 +154,18 @@ impl Reviewing {
             done: None,
             places: Vec::new(),
             fade: Fade::new(OPENING),
-            pictures: 0.0,
+            pictures: Pictures::default(),
         }
-    }
-
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
     }
 
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
         let moving = self.fade.update(seconds);
-        let goal = self.covers() as u32 as f32;
-        let step = (seconds / PICTURES) as f32;
-        self.pictures = match goal > 0.0 {
-            true => (self.pictures + step).min(goal),
-            false => 0.0,
-        };
-        moving || self.pictures != goal
-    }
-
-    /// Nothing behind it can be seen.
-    pub fn covers(&self) -> bool {
-        self.fade.is_open() && self.fade.shown() == 1.0
-    }
-
-    pub fn shown(&self) -> f32 {
-        self.fade.shown()
+        self.pictures.update(self.covers(), seconds) || moving
     }
 
     pub fn pictures(&self) -> f32 {
-        self.pictures
+        self.pictures.shown()
     }
 
     /// The files are known. What was decided stays for pictures that are the same.
@@ -377,41 +347,24 @@ impl Reviewing {
         progress: &Progress,
     ) -> Option<Act> {
         self.places.clear();
-        let window_scale = ui.scale;
-        ui.surface(window, 0.0);
-        ui.steady = true;
         let rows = |s: f32| 1.0 + (inside.w < ONE_ROW * s) as u32 as f32;
-        // Everything has to be there, so all of it is smaller in a tiny window.
         let least = 2.0 * PADDING + (1.0 + rows(ui.scale)) * (TARGET + GAP);
         let least = least + TEXT + 8.0 + MESSAGE + GAP;
-        ui.scale = ui.scale.min(inside.h / least).min(inside.w / WIDE);
-        let s = ui.scale;
-        let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
-        let (left, right) = (inside.x + padding, inside.x + inside.w - padding);
-        let mut act = None;
-
-        let top = inside.y + padding;
-        let close = Rect::new(right - target, top, target, target);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
-            act = Some(Act::Close);
-        }
+        let mut page = Page::begin(ui, CLOSE, window, inside, [WIDE, least]);
+        let mut act = page.closed.then_some(Act::Close);
         let working = self.is_working(progress);
         let count = self.review.as_ref().map_or(0, |r| r.pictures.len());
         let shows = !working && self.done.is_none() && count > 0;
-        let mut x = left;
         if shows && count > 1 {
-            for (id, label, next) in [(BACK, "←", false), (NEXT, "→", true)] {
-                let rect = Rect::new(x, top, target, target);
-                if ui.button(id, rect, None, label, false) {
-                    act = Some(Act::Turn(next));
-                }
-                x += target + gap;
-            }
+            let turn = page.arrows(ui, [BACK, NEXT], [true; 2]);
+            act = turn.map(Act::Turn).or(act);
         }
         let (title, note) = self.heading(shows, count);
-        let middle = top + target / 2.0;
-        ui.two_lines(x + 4.0 * s, middle, close.x - x - 2.0 * gap, &title, &note);
+        page.title(ui, &title, &note);
 
+        let s = ui.scale;
+        let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
+        let (left, right) = (page.left, page.right);
         // From below.
         let buttons = self.buttons(working, shows);
         let columns = if inside.w < ONE_ROW * s { 2 } else { 4 };
@@ -445,19 +398,13 @@ impl Reviewing {
             }
         }
         bottom -= gap;
-        let area = Rect::new(
-            left,
-            top + target + gap,
-            right - left,
-            bottom - top - target - gap,
-        );
+        let area = Rect::new(left, page.y, right - left, bottom - page.y);
         if !shows {
             self.draw_news(ui, area, working, progress);
         } else {
             act = self.draw_files(ui, area).or(act);
         }
-        ui.steady = false;
-        ui.scale = window_scale;
+        page.end(ui);
         act
     }
 

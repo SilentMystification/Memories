@@ -45,7 +45,7 @@ use memories_catalog::{
     Source as Origin, Thing, LONGEST_NOTE, NO_DEVICE,
 };
 use memories_catalog::{Snapshot, PERSON};
-use memories_cluster::{layout_name, Criterion, Places, Shape, MOST_CRITERIA};
+use memories_cluster::{layout_name, Criterion, Period, Places, Shape, MOST_CRITERIA};
 use memories_core::{FolderId, KnownLens, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_log::{debug, info, warn, LevelFilter};
@@ -1155,6 +1155,8 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
         "Photo Density"
     } else if old.grid != new.grid {
         "Grid or cloud"
+    } else if old.calendar != new.calendar {
+        "Calendar"
     } else if old.group_colors != new.group_colors {
         "Colors of labels or groups"
     } else if old.theme != new.theme {
@@ -2021,6 +2023,7 @@ impl Coordinator {
         if old.criteria != new.criteria
             || old.spacing != new.spacing
             || old.grid != new.grid
+            || old.calendar != new.calendar
             || old.bursts != new.bursts
             || old.settings.max_thumb != new.settings.max_thumb
         {

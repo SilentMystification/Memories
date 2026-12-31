@@ -3,6 +3,41 @@
 use super::*;
 use crate::shared::Absence;
 
+/// What was pressed on a page.
+enum PageAct {
+    Review(review::Act),
+    Resolve(resolve::Act),
+    Merges(merges::Act),
+    Groups(groups::Act),
+    Trips(trips::Act),
+    People(people::Act),
+}
+
+/// Draws a page over the whole window, as much of it as there is while it comes and goes.
+fn on_page<P: Fades, A>(
+    ui: &mut Widgets,
+    page: &mut P,
+    window: Rect,
+    draw: impl FnOnce(&mut P, &mut Widgets) -> Option<A>,
+) -> Option<A> {
+    if page.covers() {
+        // Nothing behind it is drawn at all then.
+        ui.shapes.clear();
+    }
+    ui.inert = !page.is_open();
+    ui.shapes.effect(Effect {
+        origin: window.center(),
+        scale: 1.0,
+        opacity: page.shown(),
+        turn: 0.0,
+    });
+    ui.shapes.rounded(window, 0.0, ui.theme.outside);
+    let act = draw(page, ui);
+    ui.shapes.effect(Effect::NONE);
+    ui.inert = false;
+    act
+}
+
 impl Viewer {
     pub(super) fn use_tool(&mut self, shared: &mut Shared, tool: Tool) {
         // Also what is chosen there closes them.
@@ -148,115 +183,52 @@ impl Viewer {
             }));
             return;
         }
-        if let Some(own) = &mut self.review {
-            let window = Rect::new(0.0, 0.0, w, h);
-            if own.covers() {
-                // Nothing behind it is drawn at all then.
-                ui.shapes.clear();
-            }
-            ui.inert = !own.is_open();
-            ui.shapes.effect(Effect {
-                origin: window.center(),
-                scale: 1.0,
-                opacity: own.shown(),
-                turn: 0.0,
-            });
-            ui.shapes.rounded(window, 0.0, theme.outside);
-            let inside = Rect::new(left, top, w - left - right, h - top - below);
-            let act = own.draw(&mut ui, window, inside, &shared.progress);
-            ui.shapes.effect(Effect::NONE);
-            ui.inert = false;
-            self.review_shapes = ui.shapes.list.len() as u32;
-            // The question is all that can be in front of it.
-            let dialog = self.dialog.as_mut();
-            let answer = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
-            ui.finish();
-            if let Some(answer) = answer {
-                self.answer(shared, answer);
-            }
-            if let Some(act) = act {
-                self.review_act(shared, act);
-            }
-            return;
+        let window = Rect::new(0.0, 0.0, w, h);
+        let page = Rect::new(left, top, w - left - right, h - top - below);
+        let scene = &self.scene;
+        if let Some(own) = &mut self.people {
+            own.model.clone_from(&shared.face_model);
+            own.model_size = face_model(&shared.preferences.face_model).bytes;
         }
-        if let Some(own) = &mut self.resolving {
-            let window = Rect::new(0.0, 0.0, w, h);
-            if own.covers() {
-                ui.shapes.clear();
-            }
-            ui.inert = !own.is_open();
-            ui.shapes.effect(Effect {
-                origin: window.center(),
-                scale: 1.0,
-                opacity: own.shown(),
-                turn: 0.0,
+        // At most one of them is open.
+        let pressed = if let Some(own) = &mut self.review {
+            let progress = &shared.progress;
+            let act = on_page(&mut ui, own, window, |own, ui| {
+                own.draw(ui, window, page, progress)
             });
-            ui.shapes.rounded(window, 0.0, theme.outside);
-            let inside = Rect::new(left, top, w - left - right, h - top - below);
-            let act = own.draw(&mut ui, &self.scene, window, inside);
-            ui.shapes.effect(Effect::NONE);
-            ui.inert = false;
-            self.review_shapes = ui.shapes.list.len() as u32;
-            ui.finish();
-            if let Some(act) = act {
-                self.resolve_act(shared, act);
-            }
-            return;
-        }
-        if let Some(own) = &mut self.merges {
-            let window = Rect::new(0.0, 0.0, w, h);
-            if own.covers() {
-                ui.shapes.clear();
-            }
-            ui.inert = !own.is_open();
-            ui.shapes.effect(Effect {
-                origin: window.center(),
-                scale: 1.0,
-                opacity: own.shown(),
-                turn: 0.0,
+            Some(act.map(PageAct::Review))
+        } else if let Some(own) = &mut self.resolving {
+            let act = on_page(&mut ui, own, window, |own, ui| {
+                own.draw(ui, scene, window, page)
             });
-            ui.shapes.rounded(window, 0.0, theme.outside);
-            let inside = Rect::new(left, top, w - left - right, h - top - below);
-            let act = own.draw(&mut ui, &self.scene, window, inside);
-            ui.shapes.effect(Effect::NONE);
-            ui.inert = false;
-            self.review_shapes = ui.shapes.list.len() as u32;
-            // The question is all that can be in front of it.
-            let dialog = self.dialog.as_mut();
-            let answer = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
-            ui.finish();
-            if let Some(answer) = answer {
-                self.answer(shared, answer);
-            }
-            if let Some(act) = act {
-                self.merges_act(shared, act);
-            }
-            return;
-        }
-        if let Some(own) = &mut self.groups {
-            let window = Rect::new(0.0, 0.0, w, h);
-            if own.covers() {
-                ui.shapes.clear();
-            }
-            ui.inert = !own.is_open();
-            ui.shapes.effect(Effect {
-                origin: window.center(),
-                scale: 1.0,
-                opacity: own.shown(),
-                turn: 0.0,
+            Some(act.map(PageAct::Resolve))
+        } else if let Some(own) = &mut self.merges {
+            let act = on_page(&mut ui, own, window, |own, ui| {
+                own.draw(ui, scene, window, page)
             });
-            ui.shapes.rounded(window, 0.0, theme.outside);
-            let inside = Rect::new(left, top, w - left - right, h - top - below);
-            let act = own.draw(&mut ui, window, inside);
-            ui.shapes.effect(Effect::NONE);
-            ui.inert = false;
+            Some(act.map(PageAct::Merges))
+        } else if let Some(own) = &mut self.groups {
+            let act = on_page(&mut ui, own, window, |own, ui| own.draw(ui, window, page));
+            Some(act.map(PageAct::Groups))
+        } else if let Some(own) = &mut self.trips {
+            let act = on_page(&mut ui, own, window, |own, ui| own.draw(ui, window, page));
+            Some(act.map(PageAct::Trips))
+        } else if let Some(own) = &mut self.people {
+            let act = on_page(&mut ui, own, window, |own, ui| {
+                own.draw(ui, scene, window, page)
+            });
+            Some(act.map(PageAct::People))
+        } else {
+            None
+        };
+        if let Some(pressed) = pressed {
             self.review_shapes = ui.shapes.list.len() as u32;
-            // Questions about one of them are in front of it.
+            // Questions are all that can be in front of a page.
             let known = &self.scene.snapshot.fields;
             let picker = self.picker.as_mut();
-            let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+            let answer = picker.and_then(|picker| picker.draw(&mut ui, page, known));
             let dialog = self.dialog.as_mut();
-            let other = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
+            let other = dialog.and_then(|dialog| dialog.draw(&mut ui, window, page));
             ui.finish();
             let summoned = self.picker.as_mut().is_some_and(Picker::take_summon);
             let groups = self.groups.as_mut();
@@ -266,79 +238,14 @@ impl Viewer {
             if let Some(answer) = answer.or(other) {
                 self.answer(shared, answer);
             }
-            if let Some(act) = act {
-                self.groups_act(shared, act);
-            }
-            return;
-        }
-        if let Some(own) = &mut self.trips {
-            let window = Rect::new(0.0, 0.0, w, h);
-            if own.covers() {
-                ui.shapes.clear();
-            }
-            ui.inert = !own.is_open();
-            ui.shapes.effect(Effect {
-                origin: window.center(),
-                scale: 1.0,
-                opacity: own.shown(),
-                turn: 0.0,
-            });
-            ui.shapes.rounded(window, 0.0, theme.outside);
-            let inside = Rect::new(left, top, w - left - right, h - top - below);
-            let act = own.draw(&mut ui, window, inside);
-            ui.shapes.effect(Effect::NONE);
-            ui.inert = false;
-            self.review_shapes = ui.shapes.list.len() as u32;
-            // Questions about a trip are in front of it.
-            let known = &self.scene.snapshot.fields;
-            let picker = self.picker.as_mut();
-            let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
-            let dialog = self.dialog.as_mut();
-            let other = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
-            ui.finish();
-            if self.picker.as_mut().is_some_and(Picker::take_summon) {
-                self.actions.push(Action::ShowKeyboard);
-            }
-            if let Some(answer) = answer.or(other) {
-                self.answer(shared, answer);
-            }
-            if let Some(act) = act {
-                self.trips_act(shared, act);
-            }
-            return;
-        }
-        if let Some(own) = &mut self.people {
-            own.model.clone_from(&shared.face_model);
-            own.model_size = face_model(&shared.preferences.face_model).bytes;
-            let window = Rect::new(0.0, 0.0, w, h);
-            if own.covers() {
-                ui.shapes.clear();
-            }
-            ui.inert = !own.is_open();
-            ui.shapes.effect(Effect {
-                origin: window.center(),
-                scale: 1.0,
-                opacity: own.opacity(),
-                turn: 0.0,
-            });
-            ui.shapes.rounded(window, 0.0, theme.outside);
-            let inside = Rect::new(left, top, w - left - right, h - top - below);
-            let act = own.draw(&mut ui, &self.scene, window, inside);
-            ui.shapes.effect(Effect::NONE);
-            ui.inert = false;
-            self.review_shapes = ui.shapes.list.len() as u32;
-            // The question for a name, and whether two become one, are in front of it.
-            let known = &self.scene.snapshot.fields;
-            let picker = self.picker.as_mut();
-            let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
-            let dialog = self.dialog.as_mut();
-            let other = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
-            ui.finish();
-            if let Some(answer) = answer.or(other) {
-                self.answer(shared, answer);
-            }
-            if let Some(act) = act {
-                self.people_act(shared, act);
+            match pressed {
+                Some(PageAct::Review(act)) => self.review_act(shared, act),
+                Some(PageAct::Resolve(act)) => self.resolve_act(shared, act),
+                Some(PageAct::Merges(act)) => self.merges_act(shared, act),
+                Some(PageAct::Groups(act)) => self.groups_act(shared, act),
+                Some(PageAct::Trips(act)) => self.trips_act(shared, act),
+                Some(PageAct::People(act)) => self.people_act(shared, act),
+                None => {}
             }
             return;
         }
@@ -566,7 +473,7 @@ impl Viewer {
 
         // What there is, while all of it can be seen. The rest at the bottom makes room.
         // Beside the settings, unless they take nearly the whole window.
-        let end = self.panel.rect([w, h], s).x.min(w - right) - margin;
+        let end = self.panel.side.rect([w, h], s).x.min(w - right) - margin;
         let from = |start: f32| {
             let (beside, whole) = (end - start, w - right - margin - start);
             [start, if beside > whole / 3.0 { beside } else { whole }]
@@ -576,7 +483,9 @@ impl Viewer {
         self.library.draw(&mut ui, area, &self.scene.numbers);
         let [x, wide] = from(left + margin);
         let row = Rect::new(x, h - bottom, wide, strip);
-        let act = self.timeline.draw(&mut ui, row, &self.scene);
+        let act = self
+            .timeline
+            .draw(&mut ui, row, &self.scene, shared.preferences.calendar);
 
         // One line at the bottom: errors first, then messages, then the photo. What is known of
         // the photo is only there while that is about as large as a thumbnail.
@@ -656,7 +565,7 @@ impl Viewer {
         let mut lines = line_at;
         if main {
             // Below the gear, and beside the settings while there is room.
-            let end = self.panel.rect([w, h], s).x.min(w - right) - margin;
+            let end = self.panel.side.rect([w, h], s).x.min(w - right) - margin;
             let first = top + margin + target + 8.0 * s;
             let last = h - bottom - 2.0 * margin - 40.0 * s;
             let start = left + column + margin;
@@ -691,7 +600,9 @@ impl Viewer {
         let (mut regrid, mut retime, mut recolor) = (false, false, false);
         let mut keyed = None;
         let by_group = shared.preferences.group_colors;
-        let grid = shared.preferences.grid;
+        // The button leads away from what is shown.
+        let calendar = shared.preferences.calendar.is_some();
+        let grid = shared.preferences.grid != calendar;
         if !setup {
             let last = h - bottom - 2.0 * margin - 40.0 * s;
             let area = Rect::new(left, top, w - left - right, last - top);
@@ -707,7 +618,7 @@ impl Viewer {
                 true => corner.y -= target + 8.0 * s,
                 false => corner.x -= target + 8.0 * s,
             };
-            let side = self.panel.rect([w, h], s).x.min(w - right) - margin - target;
+            let side = self.panel.side.rect([w, h], s).x.min(w - right) - margin - target;
             // The grid, the colors and the timeline beside each other.
             let row = if tall {
                 side
@@ -793,16 +704,16 @@ impl Viewer {
         if self.panel.filter.take_summon() {
             self.actions.push(Action::ShowKeyboard);
         }
-        if self.help.drawer.is_visible() {
+        if self.help.side.drawer.is_visible() {
             self.help.draw(&mut ui, [w, h]);
         }
         let mut import_wish = None;
-        if self.arrivals.drawer.is_visible() {
+        if self.arrivals.side.drawer.is_visible() {
             let alone = !shared.preferences.is_silenced(arrivals::NAME);
             import_wish = self.arrivals.draw(&mut ui, [w, h], alone);
         }
         ui.steady = true;
-        let change = if self.panel.drawer.is_visible() {
+        let change = if self.panel.side.drawer.is_visible() {
             let shown = Shown {
                 progress: &shared.progress,
                 spread: shared.spread.as_ref(),
@@ -838,23 +749,22 @@ impl Viewer {
             None
         };
         ui.steady = false;
-        let [left, top, right, bottom] = {
+        let free = |bottom: f32| {
             let sides = [left, top, right, bottom];
             let off: [f32; 4] = std::array::from_fn(|i| sides[i].max(self.off_screen[i]));
             // With hardly anything left to see, the window counts.
             let least = 2.0 * TARGET * s;
             let enough = w - off[0] - off[2] > least && h - off[1] - off[3] > least;
-            if enough {
-                off
-            } else {
-                sides
-            }
+            let [left, top, right, bottom] = if enough { off } else { sides };
+            Rect::new(left, top, w - left - right, h - top - bottom)
         };
-        let inside = Rect::new(left, top, w - left - right, h - top - bottom);
+        let inside = free(bottom);
+        // A menu is in front of the timeline.
+        let whole = free(below + bar);
         let choice = self
             .menu
             .as_mut()
-            .and_then(|menu| menu.draw(&mut ui, inside));
+            .and_then(|menu| menu.draw(&mut ui, whole));
         let known = &self.scene.snapshot.fields;
         let (searches, questions) = match self.picker.as_mut() {
             Some(picker) if picker.is_search() => (Some(picker), None),
@@ -976,6 +886,7 @@ impl Viewer {
         match act {
             None => {}
             Some(Act::Marked) => self.show_marked(),
+            Some(Act::Show(period)) => self.choose_period(shared, period),
             Some(Act::Only) => {
                 let word = self.timeline.word();
                 let search = &self.scene.search;
@@ -1058,7 +969,7 @@ impl Viewer {
         }
         match change {
             None => {}
-            Some(Change::Close) => self.panel.drawer.open = false,
+            Some(Change::Close) => self.panel.side.drawer.open = false,
             Some(Change::Step(true)) => shared.engine.undo(),
             Some(Change::Step(false)) => shared.engine.redo(),
             Some(Change::Preferences(new)) => {
@@ -1142,7 +1053,7 @@ impl Viewer {
             Some(Change::ForgetFaces) => self.ask_about_faces(shared),
             Some(Change::RestoreDates) => {
                 let [jpeg, beside] = shared.old_dates;
-                self.panel.drawer.open = false;
+                self.panel.side.drawer.open = false;
                 let ask = Ask::new("Put the old dates back?", "Cancel")
                     .text(format!(
                         "JPEG files that get the date that they had before: {jpeg}. \
@@ -1154,12 +1065,12 @@ impl Viewer {
             }
             Some(Change::Update) => self.go_on_with_update(shared),
             Some(Change::ForgetSearches) => {
-                self.panel.drawer.open = false;
+                self.panel.side.drawer.open = false;
                 let title = "Clear search history".to_owned();
                 self.pick(Purpose::ForgetSearches, title, String::new());
             }
             Some(Change::FindDuplicates) => {
-                self.panel.drawer.open = false;
+                self.panel.side.drawer.open = false;
                 shared.engine.find_duplicates();
             }
             Some(Change::EnableFolder(id, on)) => shared.engine.set_folder_enabled(id, on),
@@ -1170,7 +1081,7 @@ impl Viewer {
             Some(Change::Setup) => {
                 self.setup = true;
                 (self.promised, self.promise_page) = (false, 0);
-                self.panel.drawer.open = false;
+                self.panel.side.drawer.open = false;
             }
             Some(Change::ForgetFolder(id)) => self.ask_to_forget(id),
             Some(Change::Ask(prompt, ask)) => {

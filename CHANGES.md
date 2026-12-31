@@ -9,9 +9,15 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-You can now make trips, which find places for photos without GPS and adjust the clocks of cameras. Older versions cannot open the library after this update.
+You can now see your photos in a calendar, by year, month, week or day.
 
 ## Features
+- The bar with the months has the buttons Year, Month, Week and Day. They show your photos in a calendar.
+- Each date in the calendar keeps your grouping, for example by device or by location.
+- Click a month on the bar to go to it in the calendar.
+- Click the active button again to close the calendar.
+- The cloud stays above the bar with the months, so the bar does not hide photos.
+- All pages, questions and lists have the same title, close button and spacing.
 - Trips are here. A trip is a group with places and clocks. Use "Trips…" in the menu, or the J key.
 - Add photos to a trip from the menu of a photo or a group. The trip also shows other photos from the same days.
 - Photos of a trip without GPS get the place of the photo nearest in time. Select city, state or country for each trip.

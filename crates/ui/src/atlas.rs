@@ -3,6 +3,7 @@
 
 use crate::appear::Fade;
 use crate::counted::counted;
+use crate::frame::{fades, Fades, OPENING};
 use crate::icons::Icon;
 use crate::photos::Place;
 use crate::renderer::{bytes_of, MapDraw, Plain, Renderer};
@@ -24,8 +25,6 @@ const SHOW: Id = crate::widgets::Id(4404);
 const SLIDES: Id = crate::widgets::Id(4405);
 const APPROACH: Id = crate::widgets::Id(4406);
 
-/// Seconds to appear, first in front of everything, then the map.
-const OPENING: f64 = 0.2;
 const ARRIVING: f64 = 0.25;
 /// Logical pixels. Photos that would be closer to each other are one pin.
 const NEAR: f32 = 92.0;
@@ -240,6 +239,8 @@ pub struct Atlas {
     chosen: Option<Chosen>,
 }
 
+fades!(Atlas);
+
 impl Atlas {
     pub fn new(first: Option<PhotoId>, size: [f32; 2], scale: f32) -> Self {
         let mut out = Self {
@@ -261,27 +262,6 @@ impl Atlas {
         };
         out.zoom = out.farthest();
         out
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    /// Nothing behind it can be seen.
-    pub fn covers(&self) -> bool {
-        self.fade.shown() == 1.0
-    }
-
-    pub fn shown(&self) -> f32 {
-        self.fade.shown()
     }
 
     /// Of the map and its photos, once it covers everything.

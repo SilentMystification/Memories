@@ -20,6 +20,7 @@ mod editor;
 mod emblem;
 mod filter;
 mod finder;
+mod frame;
 pub mod gesture;
 mod groups;
 mod help;

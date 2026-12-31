@@ -1,4 +1,5 @@
-//! A bar at the bottom with the number of photos of each month, to go to any time.
+//! A bar at the bottom with the number of photos of each month, to go to any time, and the
+//! buttons for the views of the calendar.
 
 use crate::appear::ease;
 use crate::counted::counted;
@@ -6,7 +7,7 @@ use crate::icons::Icon;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{month_start, Criterion, Scene, Timeline};
+use memories_engine::{month_start, Criterion, Period, Scene, Timeline};
 
 pub const BAR: Id = crate::widgets::Id(1600);
 const EARLIER: Id = crate::widgets::Id(1601);
@@ -14,10 +15,23 @@ const LATER: Id = crate::widgets::Id(1602);
 const ONLY: Id = crate::widgets::Id(1603);
 const CLEAR: Id = crate::widgets::Id(1604);
 
+/// One for each view of the calendar.
+pub(crate) const PERIODS: [(Id, Period, &str); 4] = [
+    (crate::widgets::Id(1605), Period::Year, "Year"),
+    (crate::widgets::Id(1606), Period::Month, "Month"),
+    (crate::widgets::Id(1607), Period::Week, "Week"),
+    (crate::widgets::Id(1608), Period::Day, "Day"),
+];
+
 /// Logical pixels. The columns are above the years, and what is marked above both.
 const COLUMNS: f32 = 38.0;
 const YEARS: f32 = 18.0;
 const ROW: f32 = 52.0;
+/// The buttons above them, and how wide each is at most.
+const VIEWS: f32 = TARGET + 10.0;
+/// Its height while nothing is marked.
+pub const HEIGHT: f32 = VIEWS + COLUMNS + YEARS + 2.0 * MARGIN;
+const WIDEST: f32 = 96.0;
 const MARGIN: f32 = 8.0;
 const PADDING: f32 = 12.0;
 /// Least width of a column. Several months share one if there are too many of them.
@@ -40,6 +54,8 @@ pub(crate) enum Act {
     Marked,
     /// Show only the marked ones.
     Only,
+    /// Show the calendar like this, or no longer if that is so already.
+    Show(Period),
 }
 
 /// What a finger that slides over the bar moves.
@@ -108,8 +124,7 @@ impl Bar {
     /// Height that it takes at the bottom now, in pixels.
     pub fn height(&self, scale: f32) -> f32 {
         let row = ROW * ease(self.strength);
-        let all = COLUMNS + YEARS + 2.0 * MARGIN + row;
-        (all * ease(self.shown) * scale).round()
+        ((HEIGHT + row) * ease(self.shown) * scale).round()
     }
 
     /// First and last of the marked months as the photos have them, and how far all others
@@ -167,7 +182,13 @@ impl Bar {
     }
 
     /// `area` is the strip at the bottom of the window that [`Bar::height`] asks for.
-    pub fn draw(&mut self, ui: &mut Widgets, area: Rect, scene: &Scene) -> Option<Act> {
+    pub fn draw(
+        &mut self,
+        ui: &mut Widgets,
+        area: Rect,
+        scene: &Scene,
+        shown: Option<Period>,
+    ) -> Option<Act> {
         let timeline = &scene.timeline;
         let count = timeline.counts.len();
         if self.shown == 0.0 || count == 0 || area.w <= 2.0 * PADDING * ui.scale {
@@ -190,7 +211,7 @@ impl Bar {
             area.x,
             area.y + margin / 2.0,
             area.w,
-            (COLUMNS + YEARS) * s + margin + row,
+            (VIEWS + COLUMNS + YEARS) * s + margin + row,
         );
         ui.surface(back, 14.0);
         let mut act = None;
@@ -201,9 +222,11 @@ impl Bar {
             act = self.draw_marked(ui, line, scene);
             ui.inert = inert;
         }
+        let line = Rect::new(back.x, back.y + row + 6.0 * s, back.w, TARGET * s);
+        act = draw_periods(ui, line, shown).or(act);
         let bar = Rect::new(
             back.x + PADDING * s,
-            back.y + row + margin / 2.0,
+            back.y + row + VIEWS * s + margin / 2.0,
             back.w - 2.0 * PADDING * s,
             (COLUMNS + YEARS) * s,
         );
@@ -445,13 +468,33 @@ impl Bar {
     }
 }
 
-/// Such as "May 2019".
-fn month_name(month: i64) -> String {
+/// The views of the calendar, beside each other. The one that is shown stands out.
+fn draw_periods(ui: &mut Widgets, line: Rect, shown: Option<Period>) -> Option<Act> {
+    let (s, count) = (ui.scale, PERIODS.len() as f32);
+    let (side, gap) = (6.0 * s, 6.0 * s);
+    let wide = ((line.w - 2.0 * side + gap) / count - gap).min(WIDEST * s);
+    let mut act = None;
+    for (i, (id, period, name)) in PERIODS.into_iter().enumerate() {
+        let x = line.x + side + i as f32 * (wide + gap);
+        let rect = Rect::new(x, line.y, wide, line.h);
+        if ui.button(id, rect, None, name, shown == Some(period)) {
+            act = Some(Act::Show(period));
+        }
+    }
+    act
+}
+
+/// Such as "May". Counted from any January.
+pub(crate) fn short_month(month: i64) -> &'static str {
     const NAMES: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let name = NAMES[month.rem_euclid(12) as usize];
-    format!("{name} {}", month.div_euclid(12))
+    NAMES[month.rem_euclid(12) as usize]
+}
+
+/// Such as "May 2019".
+pub(crate) fn month_name(month: i64) -> String {
+    format!("{} {}", short_month(month), month.div_euclid(12))
 }
 
 /// Whether a word of the search is a date or a span of them.

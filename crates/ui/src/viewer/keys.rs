@@ -4,6 +4,24 @@ use super::*;
 use crate::shared::Absence;
 
 impl Viewer {
+    /// What these keys do on every page and card: Tab goes to the next control, Enter and the
+    /// space bar press it, Escape leaves it, and F11 fills the screen. Returns whether it was
+    /// one of them.
+    pub(super) fn usual_key(&mut self, key: Key) -> bool {
+        let focus = self.interaction.focus;
+        match key {
+            Key::Tab(backwards) => self.interaction.move_focus(backwards),
+            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            Key::Escape if focus.is_some() => self.interaction.focus = None,
+            Key::Enter | Key::Space if focus.is_some() => {
+                self.interaction.clicked = focus;
+                self.interaction.pointer = None;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn key(&mut self, shared: &mut Shared, key: Key) {
         let center = [self.size[0] / 2.0, self.size[1] / 2.0];
         let step = 0.25 * self.size[0].min(self.size[1]);

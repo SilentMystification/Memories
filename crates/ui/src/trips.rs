@@ -4,6 +4,7 @@
 
 use crate::appear::{Fade, Scroll};
 use crate::counted::counted;
+use crate::frame::{fades, Page, GAP, OPENING, PADDING};
 use crate::icons::Icon;
 use crate::photos::Place;
 use crate::theme::alpha;
@@ -14,9 +15,6 @@ use memories_engine::{
     TripConflict, TripDevice, TripPart, TripPlace, NO_DATE,
 };
 use std::collections::{BTreeSet, HashMap};
-
-/// Seconds to appear.
-const OPENING: f64 = 0.2;
 
 pub const CLOSE: Id = crate::widgets::Id(6500);
 pub const BACK: Id = crate::widgets::Id(6501);
@@ -46,8 +44,6 @@ pub const OTHERS: u64 = 1 << 40;
 const HOUR: i64 = 3600;
 
 /// Logical pixels.
-const PADDING: f32 = 12.0;
-const GAP: f32 = 8.0;
 const ROW: f32 = 56.0;
 const LIST: f32 = 270.0;
 /// The list is beside the trip from this width on, if the window is wider than high.
@@ -198,6 +194,8 @@ fn hours((first, last): (i64, i64)) -> String {
     }
 }
 
+fades!(TripsView);
+
 impl TripsView {
     pub fn new(scene: &Scene, open: Option<u32>) -> Self {
         let mut out = Self {
@@ -287,27 +285,6 @@ impl TripsView {
                 self.matching = None;
             }
         }
-    }
-
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
-    /// Nothing behind it can be seen.
-    pub fn covers(&self) -> bool {
-        self.fade.is_open() && self.fade.shown() == 1.0
-    }
-
-    pub fn shown(&self) -> f32 {
-        self.fade.shown()
     }
 
     /// The trip that is shown.
@@ -443,8 +420,8 @@ impl TripsView {
     pub fn draw(&mut self, ui: &mut Widgets, window: Rect, inside: Rect) -> Option<Act> {
         self.places.clear();
         self.areas = [Rect::default(); 2];
-        ui.surface(window, 0.0);
-        ui.steady = true;
+        let page = Page::of_lists(ui, CLOSE, window, inside, f32::INFINITY);
+        let mut act = page.closed.then_some(Act::Close);
         let s = ui.scale;
         let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
         let inside = Rect::new(
@@ -453,10 +430,6 @@ impl TripsView {
             inside.w - 2.0 * padding,
             inside.h - 2.0 * padding,
         );
-        let close = Rect::new(inside.x + inside.w - target, inside.y, target, target);
-        let mut act = ui
-            .icon_button(CLOSE, close, Icon::Close)
-            .then_some(Act::Close);
         let wide = inside.w >= BESIDE * s && inside.w > inside.h;
         let mut body = inside;
         if wide {
@@ -475,7 +448,7 @@ impl TripsView {
             Some(value) => self.draw_trip(ui, value, body, !wide),
             None => None,
         });
-        ui.steady = false;
+        page.end(ui);
         act
     }
 

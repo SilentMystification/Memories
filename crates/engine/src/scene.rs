@@ -15,8 +15,8 @@ use memories_catalog::{
     NO_LOCATION,
 };
 use memories_cluster::{
-    grid, layout, layout_with, Criterion, Field, Layout, Photos, Places, Shape, Slot, GRID_PHOTO,
-    NO_KEY,
+    grid, layout, layout_with, Calendar, Criterion, Field, Layout, Period, Photos, Places, Shape,
+    Slot, GRID_PHOTO, MAX_LEVELS, NO_KEY,
 };
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_profile::scope;
@@ -575,6 +575,8 @@ pub(crate) struct Request {
     pub spacing: u8,
     /// In rows and columns, and not as a cloud.
     pub grid: bool,
+    /// In the cells of a calendar, for which `criteria` are made already.
+    pub calendar: Option<Period>,
     /// How large photos are in it, for each window that has said so.
     pub shapes: HashMap<ViewId, Shape>,
     pub epoch: u32,
@@ -631,8 +633,12 @@ impl Sum {
         (spacing, grid): (u8, Option<Shape>),
     ) -> u64 {
         let mut sum = Self((spacing as u64 + 1) | (grid.is_some() as u64) << 8);
-        if let Some(Shape { columns, name }) = grid {
-            sum.all([columns as u64, name.to_bits()].into_iter());
+        if let Some(shape) = grid {
+            let Shape { columns, name, .. } = shape;
+            let calendar = shape.calendar.map_or(0, |own| {
+                (own.across as u64 + 1) << 8 | (own.names as u64) << 4 | own.period as u64
+            });
+            sum.all([columns as u64, name.to_bits(), calendar].into_iter());
         }
         for criterion in criteria {
             sum.all(
@@ -754,6 +760,7 @@ pub(crate) fn build(
         criteria,
         spacing,
         grid: in_grid,
+        calendar,
         shapes,
         epoch,
         max,
@@ -848,7 +855,19 @@ pub(crate) fn build(
         copies.sort_unstable();
         copies
     };
-    let shape = |id: ViewId| in_grid.then(|| shapes.get(&id).copied().unwrap_or_default());
+    // The windows ask for a new shape only after the user has chosen another one.
+    let calendar = calendar.filter(|_| !all);
+    let shape = |id: ViewId| {
+        let known = shapes.get(&id).copied().unwrap_or_default();
+        let own = calendar.map(|period| match known.calendar {
+            Some(own) if own.period == period => own,
+            _ => Calendar::new(period),
+        });
+        in_grid.then_some(Shape {
+            calendar: own,
+            ..known
+        })
+    };
     let own = shape(crate::MAIN_VIEW);
     let style = (share, own);
     let layout = match duplicates {
@@ -890,6 +909,11 @@ pub(crate) fn build(
     let views = views
         .iter()
         .map(|(id, view)| {
+            let mut view = View::clone(view);
+            if let Some(period) = calendar {
+                view.criteria = by_date(period, &view.criteria);
+            }
+            let view = &view;
             let mut scene = view_scene(
                 facts,
                 shown,
@@ -970,6 +994,13 @@ pub(crate) fn build(
         missing,
         unchecked,
     }
+}
+
+/// The criteria for a calendar: the dates of its cells, and what else the user has chosen.
+pub(crate) fn by_date(period: Period, criteria: &[Criterion]) -> Vec<Criterion> {
+    let others = criteria.iter().filter(|criterion| !criterion.is_date());
+    let all = period.criteria().into_iter().chain(others.copied());
+    all.take(MAX_LEVELS).collect()
 }
 
 fn unchecked<'a>(

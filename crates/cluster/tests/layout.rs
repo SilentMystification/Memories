@@ -545,6 +545,7 @@ fn a_grid_has_rows_and_columns_and_a_name_above_each_group() {
     let shape = Shape {
         columns: 7,
         name: 0.05,
+        calendar: None,
     };
     for criteria in [&[][..], &[Year], &[Day], &[Year, Month, Device]] {
         let made = grid(photos(), &shown, criteria, 1.0, shape);
@@ -625,4 +626,84 @@ fn measure_a_grid_of_a_million() {
             made.blocks[0].half
         );
     }
+}
+
+/// Every photo is in the cell of its date, and cells are beside and below each other.
+#[test]
+fn a_calendar_has_a_cell_for_each_date() {
+    use memories_cluster::{Calendar, CellKind, Period};
+    let mut library = Library::new(3000);
+    library.taken[7] = i64::MIN;
+    let shown: Vec<u32> = (0..3000).collect();
+    for period in Period::ALL {
+        for (across, names) in [(period.across(false), true), (period.across(true), false)] {
+            let calendar = Calendar {
+                period,
+                across,
+                names,
+            };
+            let shape = Shape {
+                columns: across * 3,
+                name: 0.05,
+                calendar: Some(calendar),
+            };
+            let criteria = [&period.criteria()[..], &[Device]].concat();
+            let made = grid(library.photos(3000), &shown, &criteria, 1.0, shape);
+            let wide = made.blocks[0].half[0];
+            assert_eq!(made.photos.len(), 3000);
+            // Photos are in all groups around them.
+            for (i, group) in made.groups.iter().enumerate() {
+                for photo in &made.photos[group.photos.start as usize..group.photos.end as usize] {
+                    let away = [photo.x as f64 - group.x, photo.y as f64 - group.y];
+                    assert!(made.is_inside(i, away), "{period:?}: {away:?}");
+                }
+                // Names are at the top of their own group.
+                let ([left, below, high], block) = (made.blocks[i].name, &made.blocks[i]);
+                if high > 0.0 {
+                    let top = below - high;
+                    assert!((left + block.half[0]).abs() < 1e-6);
+                    assert!((top + block.half[1]).abs() < 1e-6, "{period:?} {group:?}");
+                } else {
+                    let own_name = names && group.depth > 2 || group.depth == 1;
+                    let undated = made.photos[group.photos.start as usize].row == 7;
+                    assert!(!own_name || undated, "{period:?} {group:?}");
+                }
+            }
+            let mut dated = 0;
+            for (i, cell) in made.cells.iter().enumerate() {
+                assert!(cell.center[0].abs() + cell.half[0] <= wide + 1e-6);
+                if let Some(next) = made.cells.get(i + 1) {
+                    let below = cell.center[1] + cell.half[1];
+                    let beside = cell.center[0] + cell.half[0] < next.center[0] - next.half[0];
+                    let same_row = (cell.center[1] - next.center[1]).abs() < 1e-6;
+                    let above = below <= next.center[1] - next.half[1] + 1e-6;
+                    assert!(same_row && beside || above, "{cell:?} {next:?}");
+                }
+                let Some(group) = cell.group else { continue };
+                assert_eq!(cell.kind, CellKind::Date);
+                let group = &made.groups[group as usize];
+                assert_eq!((group.key, group.depth), (cell.key, 2));
+                assert!((group.x - cell.center[0]).abs() < 1e-6);
+                dated += group.count;
+            }
+            assert_eq!(dated, 2999);
+        }
+    }
+    // June 2024 begins on a Saturday.
+    let mut one = Library::new(1);
+    one.taken[0] = 19_877 * 86_400;
+    let shape = Shape {
+        calendar: Some(Calendar::new(Period::Month)),
+        ..Shape::default()
+    };
+    let criteria = Period::Month.criteria();
+    let june = grid(one.photos(1), &[0], &criteria, 1.0, shape).cells;
+    let (names, days) = june.split_at(7);
+    assert!(names.iter().all(|cell| cell.kind == CellKind::Weekday));
+    assert_eq!(days.len(), 30);
+    assert_eq!(days[0].center[0], names[5].center[0]);
+    assert_eq!(days[2].center[0], names[0].center[0]);
+    assert!(days[2].group.is_some() && days[2].key == 19_877);
+    let nothing = grid(one.photos(1), &[], &criteria, 1.0, shape);
+    assert!(nothing.photos.is_empty() && nothing.cells.is_empty());
 }

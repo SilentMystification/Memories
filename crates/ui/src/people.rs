@@ -3,6 +3,7 @@
 
 use crate::appear::Fade;
 use crate::counted::counted;
+use crate::frame::{fades, Fades, Page, Pictures, GAP, NARROWEST, OPENING, PADDING};
 use crate::icons::Icon;
 use crate::photos::Place;
 use crate::theme::alpha;
@@ -13,10 +14,6 @@ use memories_engine::{
 };
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-
-/// Seconds to appear, and then for the pictures.
-const OPENING: f64 = 0.2;
-const PICTURES: f64 = 0.15;
 
 pub const CLOSE: Id = crate::widgets::Id(5003);
 pub const BACK: Id = crate::widgets::Id(1901);
@@ -41,8 +38,6 @@ pub const TILES: Id = crate::widgets::Id(2000);
 const MOST_TILES: usize = 60;
 
 /// Logical pixels.
-const PADDING: f32 = 12.0;
-const GAP: f32 = 8.0;
 const TILE: f32 = 116.0;
 const LINES: f32 = 44.0;
 const WIDEST: f32 = 300.0;
@@ -131,7 +126,7 @@ pub struct PeopleView {
     fitting: usize,
     pub places: Vec<Place>,
     fade: Fade,
-    pictures: f32,
+    pictures: Pictures,
     /// Whether the model that finds them is there, and its size in bytes.
     pub model: Option<FaceModelNews>,
     pub model_size: u64,
@@ -184,6 +179,8 @@ pub fn faces_in(scene: &Scene, photo: PhotoId) -> Vec<u32> {
     own.into_iter().map(|(_, id)| id).collect()
 }
 
+fades!(PeopleView);
+
 impl PeopleView {
     /// Everyone, or the faces of one photo.
     pub fn new(scene: &Scene, guess: Arc<PeopleGuess>, photo: Option<PhotoId>) -> Self {
@@ -203,7 +200,7 @@ impl PeopleView {
             fitting: 1,
             places: Vec::new(),
             fade: Fade::new(OPENING),
-            pictures: 0.0,
+            pictures: Pictures::default(),
             model: None,
             model_size: 0,
         };
@@ -343,38 +340,14 @@ impl PeopleView {
         }
     }
 
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
-    /// Nothing behind it can be seen.
-    pub fn covers(&self) -> bool {
-        self.fade.is_open() && self.fade.shown() == 1.0
-    }
-
-    pub fn opacity(&self) -> f32 {
-        self.fade.shown()
-    }
-
     pub fn pictures(&self) -> f32 {
-        self.pictures
+        self.pictures.shown()
     }
 
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
         let moving = self.fade.update(seconds);
-        let goal = self.covers() as u32 as f32;
-        let step = (seconds / PICTURES) as f32;
-        self.pictures = (self.pictures + step).min(goal);
-        moving || self.pictures != goal
+        self.pictures.update(self.covers(), seconds) || moving
     }
 
     fn page(&self) -> std::ops::Range<usize> {
@@ -614,33 +587,17 @@ impl PeopleView {
         inside: Rect,
     ) -> Option<Act> {
         self.places.clear();
-        ui.surface(window, 0.0);
-        ui.steady = true;
-        let window_scale = ui.scale;
-        // Everything has to be there, so all of it is smaller in a tiny window.
         let least = 2.0 * PADDING + 5.0 * (TARGET + GAP) + TILE + LINES;
-        ui.scale = ui.scale.min(inside.h / least).min(inside.w / 320.0);
-        let s = ui.scale;
-        let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
-        let (left, right) = (inside.x + padding, inside.x + inside.w - padding);
-        let mut y = inside.y + padding;
-        let mut act = None;
-
-        let close = Rect::new(right - target, y, target, target);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
-            act = Some(Act::Close);
-        }
-        let mut x = left;
-        if self.who.is_some() && !self.only {
-            if ui.icon_button(BACK, Rect::new(x, y, target, target), Icon::Left) {
-                act = Some(Act::Back);
-            }
-            x += target + gap;
+        let mut page = Page::begin(ui, CLOSE, window, inside, [NARROWEST, least]);
+        let mut act = page.closed.then_some(Act::Close);
+        if self.who.is_some() && !self.only && page.back(ui, BACK) {
+            act = Some(Act::Back);
         }
         let (title, note) = self.title(scene);
-        let room = close.x - x - 2.0 * gap;
-        ui.two_lines(x + 4.0 * s, y + target / 2.0, room, &title, &note);
-        y += target + gap;
+        page.title(ui, &title, &note);
+        let s = ui.scale;
+        let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
+        let (left, right, mut y) = (page.left, page.right, page.y);
         if let Some(tabs) = self.tabs() {
             let width = ((right - left - gap) / 2.0).min(WIDEST * s);
             for (i, label) in tabs.iter().enumerate() {
@@ -689,8 +646,7 @@ impl PeopleView {
             false => self.draw_tiles(ui, scene, area),
         }
         .or(act);
-        ui.steady = false;
-        ui.scale = window_scale;
+        page.end(ui);
         act
     }
 

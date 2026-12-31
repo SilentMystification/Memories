@@ -636,7 +636,10 @@ impl Coordinator {
             }
         }
         wanted.truncate(MOST_CRITERIA);
-        let criteria = wanted;
+        let criteria = match self.preferences.calendar {
+            Some(period) if self.duplicates.is_none() => scene::by_date(period, &wanted),
+            _ => wanted,
+        };
         let criteria = nest::expanded(&criteria, &snapshot.fields);
         let spacing = self.preferences.spacing;
         let slots = self.slots.get(&layout_name(&criteria)).cloned();
@@ -649,7 +652,8 @@ impl Coordinator {
             snapshot,
             criteria,
             spacing,
-            grid: self.preferences.grid,
+            grid: self.preferences.in_rows(),
+            calendar: self.preferences.calendar,
             shapes: self.shapes.clone(),
             epoch: self.epoch,
             max: self.preferences.settings.max_thumb,

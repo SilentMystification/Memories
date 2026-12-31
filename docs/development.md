@@ -148,8 +148,9 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Colors of labels or of groups | the button beside that | the same | H |
 | Which color is which group | the button with a key, if groups have colors | the same | Tab |
 | All groups: change, show or delete them | "All groups" in that list or below ⋯ | the same | F9 |
-| In the grid: scroll | drag | wheel, or drag | Up, Down |
-| In the grid: larger or smaller photos | pinch | Ctrl and wheel | +, - |
+| Calendar by year, month, week or day | the buttons on the timeline; the active one again closes it | the same | Tab to them, then Enter; V closes it |
+| In the grid and the calendar: scroll | drag | wheel, or drag | Up, Down |
+| In the grid and the calendar: larger or smaller photos | pinch | Ctrl and wheel | +, - |
 | Show or hide the timeline | the button with bars in the lower right corner, or "Timeline" in the settings | the same | T |
 | Go to a month in the timeline | tap it, or slide over the bar | click, or drag | Tab to the bar, then left, right |
 | Mark more months | drag an end of the marked time | the same | + and - while the bar has the focus |

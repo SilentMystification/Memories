@@ -6,19 +6,13 @@ use std::path::{Path, PathBuf};
 use memories_engine::FolderId;
 
 use crate::appear::{Drawer, Fade};
+use crate::frame::{fades, Card, Fades, GAP, OPENING, PADDING};
 use crate::icons::Icon;
-use crate::shape::Effect;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
 
 /// Logical pixels.
 const WIDTH: f32 = 560.0;
-const PADDING: f32 = 16.0;
-const GAP: f32 = 8.0;
-/// Seconds to appear.
-const OPENING: f64 = 0.2;
-/// How dark it gets behind it.
-const VEIL: f32 = 0.35;
 
 pub const CLOSE: Id = Id(3400);
 const UP: Id = Id(3401);
@@ -51,6 +45,8 @@ pub struct Browser {
     area: Rect,
     fade: Fade,
 }
+
+fades!(Browser);
 
 impl Browser {
     /// Also returns the folder to list first.
@@ -103,18 +99,6 @@ impl Browser {
         at.is_some_and(|at| self.top.len() > 1 || !self.top.contains(at))
     }
 
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
     pub fn contains(&self, at: Point) -> bool {
         self.is_open() && self.area.contains(at)
     }
@@ -125,42 +109,16 @@ impl Browser {
     }
 
     pub fn draw(&mut self, ui: &mut Widgets, window: Rect, inside: Rect) -> Option<Chosen> {
-        let visible = self.fade.shown();
-        ui.inert = !self.fade.is_open();
-        ui.veil(window, VEIL * visible);
+        Card::veil(ui, &self.fade, window);
         let s = ui.scale;
         let (gap, padding, target) = (GAP * s, PADDING * s, TARGET * s);
-        let width = (WIDTH * s).min(inside.w);
-        let area = Rect::new(
-            inside.x + (inside.w - width) / 2.0,
-            inside.y,
-            width,
-            inside.h,
-        );
-        ui.shapes.effect(Effect {
-            origin: [area.x + width / 2.0, area.y],
-            scale: 0.9 + 0.1 * visible,
-            opacity: visible,
-            turn: 0.0,
-        });
-        let color = ui.theme.surface;
-        ui.shapes.rounded(area, 16.0 * s, color);
-        ui.surface(area, 16.0);
-        let (left, inner) = (area.x + padding, width - 2.0 * padding);
-        let mut y = area.y + padding / 2.0;
-        ui.label(
-            "Choose a folder",
-            left,
-            y + target / 2.0,
-            inner - target,
-            16.0,
-            1.0,
-        );
-        let close = Rect::new(area.x + width - padding / 2.0 - target, y, target, target);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
+        let size = [WIDTH, inside.h / s];
+        let card = Card::begin(ui, &self.fade, CLOSE, inside, size, "Choose a folder");
+        if card.closed {
             self.close();
         }
-        y += target;
+        let area = card.area;
+        let (left, inner, mut y) = (card.left, card.width, card.y);
         let shown = self.at.as_ref().map(|at| at.display().to_string());
         let shown = shown.unwrap_or_else(|| "On this device".into());
         ui.label(&shown, left, y + 10.0 * s, inner, 13.0, 0.7);
@@ -187,7 +145,7 @@ impl Browser {
         let view = Rect::new(
             area.x,
             y,
-            width,
+            area.w,
             (area.y + area.h - padding / 2.0 - y).max(0.0),
         );
         ui.clip(Some(view));
@@ -224,8 +182,7 @@ impl Browser {
         }
         self.list.end(row, view.y + view.h);
         ui.clip(None);
-        ui.shapes.effect(Effect::NONE);
-        ui.inert = false;
+        Card::end(ui, s);
         match to {
             Some(path) => self.go(Some(path)),
             None => chosen,

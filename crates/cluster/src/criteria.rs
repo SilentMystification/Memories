@@ -1,3 +1,4 @@
+use crate::calendar::weekday;
 pub(crate) use memories_core::date::civil;
 use memories_core::FolderId;
 use memories_places::Level;
@@ -14,6 +15,9 @@ pub enum Criterion {
     Year,
     Month,
     Day,
+    /// Only made for the calendar: nobody chooses them.
+    Week,
+    Hour,
     /// The same by when the file was made, which a copy can set anew.
     CreatedYear,
     CreatedMonth,
@@ -52,6 +56,8 @@ impl Criterion {
             Self::Year => "year",
             Self::Month => "month",
             Self::Day => "day",
+            Self::Week => "week",
+            Self::Hour => "hour",
             Self::CreatedYear => "created-year",
             Self::CreatedMonth => "created-month",
             Self::CreatedDay => "created-day",
@@ -70,6 +76,12 @@ impl Criterion {
         }
         if name == "trip" {
             return Some(Self::Trip);
+        }
+        if let Some(own) = [Self::Week, Self::Hour]
+            .into_iter()
+            .find(|c| c.name() == name)
+        {
+            return Some(own);
         }
         if name == "import" {
             return Some(Self::Import);
@@ -90,6 +102,15 @@ impl Criterion {
             0 => NO_KEY,
             id => id.into(),
         }
+    }
+
+    /// By a date, of the photo or of its file.
+    pub fn is_date(self) -> bool {
+        self.is_created()
+            || matches!(
+                self,
+                Self::Year | Self::Month | Self::Week | Self::Day | Self::Hour
+            )
     }
 
     /// Reads the date of the file in place of that of the photo.
@@ -117,6 +138,9 @@ impl Criterion {
                 match self {
                     Self::Year | Self::CreatedYear => year,
                     Self::Month | Self::CreatedMonth => year * 12 + month - 1,
+                    // Its Monday.
+                    Self::Week => day - weekday(day),
+                    Self::Hour => taken.div_euclid(3600),
                     _ => day,
                 }
             }
@@ -143,12 +167,19 @@ impl Criterion {
                 key.div_euclid(12),
                 key.rem_euclid(12) + 1
             )),
-            Self::Day | Self::CreatedDay => {
-                let (year, month, day) = civil(key);
-                Some(format!("{year}-{month:02}-{day:02}"))
+            Self::Day | Self::CreatedDay => Some(day_name(key)),
+            Self::Week => Some(format!("{} \u{2013} {}", day_name(key), day_name(key + 6))),
+            Self::Hour => {
+                let (day, hour) = (key.div_euclid(24), key.rem_euclid(24));
+                Some(format!("{} {hour:02}:00", day_name(day)))
             }
         }
     }
+}
+
+fn day_name(day: i64) -> String {
+    let (year, month, day) = civil(day);
+    format!("{year}-{month:02}-{day:02}")
 }
 
 /// Identifies an ordered list of criteria in saved data, such as `device/day`.

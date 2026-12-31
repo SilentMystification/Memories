@@ -2,15 +2,15 @@
 //! photo app of a phone. Each group begins a new line with its name above it. A window that is
 //! to show larger or smaller photos asks for another number of them in each row.
 
-use crate::{Layout, NO_PARENT};
+use crate::{calendar, Calendar, Layout, NO_PARENT};
 
 /// The longer side of every photo.
 pub const PHOTO: f64 = 0.92;
 /// Between photos at the usual spacing, and at least.
 const GAPS: [f64; 2] = [0.02, 0.06];
 /// The room above the names of groups around others is so much larger with each level.
-const OUTER: f64 = 1.25;
-const MOST: f64 = 1.6;
+pub(crate) const OUTER: f64 = 1.25;
+pub(crate) const MOST: f64 = 1.6;
 
 /// What a window wants.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,6 +19,8 @@ pub struct Shape {
     pub columns: u32,
     /// Room for the name of a group, as a share of the width of all.
     pub name: f64,
+    /// Groups are in the cells of a calendar, and not below each other.
+    pub calendar: Option<Calendar>,
 }
 
 impl Default for Shape {
@@ -26,6 +28,7 @@ impl Default for Shape {
         Self {
             columns: 9,
             name: 0.04,
+            calendar: None,
         }
     }
 }
@@ -42,6 +45,9 @@ pub struct Block {
 /// Places the groups and their photos, which are there in the right order already.
 pub(crate) fn arrange(out: &mut Layout, spacing: f64, shape: Shape) {
     let step = PHOTO + GAPS[0] + GAPS[1] * spacing;
+    if let Some(own) = shape.calendar {
+        return calendar::arrange(out, step, shape, own);
+    }
     let columns = shape.columns.max(1) as usize;
     let half = columns as f64 * step / 2.0;
     let deepest = out.groups.iter().map(|group| group.depth).max();

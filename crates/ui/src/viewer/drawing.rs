@@ -904,8 +904,8 @@ impl Viewer {
         }
         for (index, at, radius, [shown, apart], _) in labels {
             let group = &self.scene.layout.groups[index as usize];
-            let count = group.count.to_string();
-            let name = self.scene.labels[index as usize].clone();
+            let (count, deep) = (group.count.to_string(), group.depth > 2);
+            let name = self.name_of(index);
             let (place, height, y) = self.place_of(index, at, radius);
             // From far away, in the middle.
             if apart < 1.0 && shown > 0.0 {
@@ -923,18 +923,26 @@ impl Viewer {
                 );
             }
             let strength = shown * apart;
-            if y < 0.0 || y > size[1] || strength <= 0.0 {
+            // Without room for names, there is none in a cell of the calendar.
+            let hidden = height <= 0.0 || self.is_cell(index);
+            if y < 0.0 || y > size[1] || strength <= 0.0 || hidden {
                 continue;
             }
+            // As far from the edges of a cell as its date.
+            let edge = match self.period() {
+                Some(_) if deep => 5.0 * s,
+                _ => 0.0,
+            };
             let room = match place {
-                Some((_, [across, _])) => across,
+                Some((_, [across, _])) => across - 2.0 * edge,
                 None => radius * 2.4,
             };
             let text = self.fit_name(shared, &name, &count, height, room);
             let left = match place {
                 // It stays in the window as long as something of the group is there.
                 Some(([left, _], [across, _])) => {
-                    let last = (left + across - text.width).max(left);
+                    let left = left + edge;
+                    let last = (left + across - 2.0 * edge - text.width).max(left);
                     first.clamp(left, last).round()
                 }
                 None => at[0] - text.width / 2.0,
@@ -977,10 +985,7 @@ impl Viewer {
         let last = path.last()?;
         let theme = shared.theme();
         let (s, height) = (self.scale, 15.0 * self.scale);
-        let names: Vec<&str> = path
-            .iter()
-            .map(|index| self.scene.labels[*index as usize].as_str())
-            .collect();
+        let names: Vec<String> = path.iter().map(|index| self.name_of(*index)).collect();
         let count = self.scene.layout.groups[*last as usize].count.to_string();
         let end = self.size[0] - self.insets[2] - 12.0 * s;
         let most = end - first - 28.0 * s;

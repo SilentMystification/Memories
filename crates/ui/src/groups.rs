@@ -5,6 +5,7 @@ use crate::appear::{Fade, Scroll};
 use crate::counted::counted;
 use crate::emblem::{self, EMBLEMS};
 use crate::filter::Filter;
+use crate::frame::{fades, Fades, Page, GAP, OPENING, PADDING};
 use crate::icons::Icon;
 use crate::menu::Choice;
 use crate::theme::{alpha, GROUP_COLORS};
@@ -12,9 +13,6 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{fields, group_path, groups_around, Scene, Value};
 use std::collections::HashSet;
-
-/// Seconds to appear.
-const OPENING: f64 = 0.2;
 
 pub const CLOSE: Id = crate::widgets::Id(6000);
 const FIELD: Id = crate::widgets::Id(6001);
@@ -34,8 +32,6 @@ pub const ROWS: Id = crate::widgets::Id(1 << 42);
 pub const EYES: Id = crate::widgets::Id(1 << 43);
 
 /// Logical pixels.
-const PADDING: f32 = 12.0;
-const GAP: f32 = 8.0;
 const ROW: f32 = 56.0;
 /// One step further inside.
 const STEP: f32 = 20.0;
@@ -75,6 +71,8 @@ pub struct GroupsView {
     area: Rect,
     fade: Fade,
 }
+
+fades!(GroupsView);
 
 impl GroupsView {
     pub fn new(scene: &Scene, open: Option<u32>) -> Self {
@@ -121,27 +119,6 @@ impl GroupsView {
         self.open = self.open.filter(there);
     }
 
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
-    /// Nothing behind it can be seen.
-    pub fn covers(&self) -> bool {
-        self.fade.is_open() && self.fade.shown() == 1.0
-    }
-
-    pub fn shown(&self) -> f32 {
-        self.fade.shown()
-    }
-
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
         let moving = self.fade.update(seconds);
@@ -159,26 +136,16 @@ impl GroupsView {
     }
 
     pub fn draw(&mut self, ui: &mut Widgets, window: Rect, inside: Rect) -> Option<Act> {
-        ui.surface(window, 0.0);
-        ui.steady = true;
-        let s = ui.scale;
-        let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
-        let width = (inside.w - 2.0 * padding).min(WIDEST * s);
-        let left = inside.x + (inside.w - width) / 2.0;
-        let mut y = inside.y + padding;
-        let mut act = None;
-
-        let close = Rect::new(left + width - target, y, target, target);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
-            act = Some(Act::Close);
-        }
+        let page = Page::of_lists(ui, CLOSE, window, inside, WIDEST);
+        let mut act = page.closed.then_some(Act::Close);
         let note = match self.rows.len() {
             0 => String::new(),
             count => counted(count, "group"),
         };
-        let room = width - target - gap;
-        ui.two_lines(left + 4.0 * s, y + target / 2.0, room, "Groups", &note);
-        y += target + gap;
+        page.title(ui, "Groups", &note);
+        let s = ui.scale;
+        let (gap, target) = (GAP * s, TARGET * s);
+        let (left, width, mut y) = (page.left, page.right - page.left, page.y);
         let field = Rect::new(left, y, width, target);
         self.filter
             .draw(ui, [FIELD, CLEAR], field, "Search Groups...");
@@ -230,14 +197,14 @@ impl GroupsView {
                 y += 22.0 * s;
             }
         }
-        y += padding;
+        y += PADDING * s;
         ui.clip(None);
         self.list.fit(y - top, area.h);
         if let Some((from, to)) = revealed.filter(|_| std::mem::take(&mut self.reveal)) {
             // Its name counts more than the end of what is below it.
             self.list.show(from, to.min(from + area.h), area.h);
         }
-        ui.steady = false;
+        page.end(ui);
         act
     }
 }

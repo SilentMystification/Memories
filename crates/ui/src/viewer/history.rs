@@ -37,9 +37,9 @@ impl Viewer {
             view: self.camera.target(),
             focused: id(self.focused),
             selected: id(self.selected),
-            settings: self.panel.drawer.open,
-            help: self.help.drawer.open,
-            arrivals: self.arrivals.drawer.open,
+            settings: self.panel.side.drawer.open,
+            help: self.help.side.drawer.open,
+            arrivals: self.arrivals.side.drawer.open,
             people: self.people.as_ref().is_some_and(PeopleView::is_open),
             map: self.atlas.as_ref().is_some_and(Atlas::is_open),
             sorter: self.sorter.as_ref().is_some_and(Sorter::is_open),
@@ -157,7 +157,7 @@ impl Viewer {
         if place.help && !now.help {
             self.toggle_help();
         }
-        self.arrivals.drawer.open |= place.arrivals;
+        self.arrivals.side.drawer.open |= place.arrivals;
         if place.people && !now.people {
             self.open_people(shared, None);
         }

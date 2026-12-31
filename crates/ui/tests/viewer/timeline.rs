@@ -251,3 +251,59 @@ pub(crate) const REVIEW_IDENTICAL: u64 = 1406;
 pub(crate) const REVIEW_GO_ON: u64 = 1411;
 pub(crate) const REVIEW_TOOL: u64 = 1412;
 pub(crate) const REVIEW_FILES: u64 = 1420;
+
+/// The buttons on the bar show the library as a calendar. What the user has grouped by is in
+/// the cells, and comes back.
+#[test]
+fn years_months_weeks_and_days_are_shown_as_a_calendar() {
+    use memories_engine::{CellKind, Period};
+    let Some(mut test) = Test::with_months() else {
+        return;
+    };
+    let before = test.viewer.scene().criteria.clone();
+    let shown = |t: &Test| {
+        let calendar = t.viewer.scene().layout.shape.and_then(|s| s.calendar);
+        calendar.map(|own| own.period)
+    };
+    for (id, period) in (1605..).zip(Period::ALL) {
+        test.tap_control(if id % 2 == 0 { Touch } else { Mouse }, id);
+        test.until("the calendar", |t| shown(t) == Some(period));
+        test.rest();
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        let scene = test.viewer.scene();
+        assert_eq!(scene.criteria[..2], period.criteria());
+        let layout = &scene.layout;
+        let dates = layout.cells.iter().filter(|c| c.kind == CellKind::Date);
+        let full: Vec<_> = dates.filter(|c| c.group.is_some()).collect();
+        let expected = match period {
+            Period::Year => 3,
+            Period::Month | Period::Week => 5,
+            Period::Day => 6,
+        };
+        assert_eq!(full.len(), expected, "{period:?}");
+        let wide = 2.0 * layout.blocks[0].half[0] * test.viewer.view().zoom;
+        assert!((wide - 800.0).abs() < 1.0, "{wide}");
+    }
+    // The bar goes to a month there as well.
+    test.tap_control(Touch, 1607);
+    test.until("weeks", |t| shown(t) == Some(Period::Week));
+    test.rest();
+    let at = test.month(20);
+    test.tap(Touch, at);
+    test.rest();
+    for photo in taken_in(&test, ["2021-01", "2021-01"]) {
+        let [x, y] = test.viewer.photo_position(photo);
+        assert!((0.0..800.0).contains(&x) && (0.0..600.0).contains(&y));
+    }
+    // Once more, and all is as it was.
+    test.tap_control(Touch, 1607);
+    test.until("the cloud", |t| !t.viewer.scene().layout.is_grid());
+    assert_eq!(test.viewer.scene().criteria, before);
+    // The button in the corner leaves it too.
+    test.tap_control(Touch, 1605);
+    test.until("years", |t| shown(t) == Some(Period::Year));
+    test.rest();
+    test.input(Input::Key(Key::Grid));
+    test.until("the cloud", |t| !t.viewer.scene().layout.is_grid());
+}

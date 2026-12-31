@@ -57,6 +57,9 @@ pub struct Camera {
     /// What the buttons take at the left of the window, and how much of it is kept free now.
     column: f32,
     aside: f32,
+    /// The same for the bar at the bottom.
+    bar: f32,
+    under: f32,
     /// The zoom at which the photo that is zoomed in on is shown pixel by pixel.
     exact: f64,
     /// Canvas position that was zoomed around or flown to last.
@@ -147,6 +150,8 @@ impl Camera {
             margin: None,
             column: 0.0,
             aside: 0.0,
+            bar: 0.0,
+            under: 0.0,
             exact: 0.0,
             zoom_point: [0.0; 2],
             pinching: 0.0,
@@ -169,7 +174,7 @@ impl Camera {
     /// Where the view has its middle: beside the buttons if these are at the left.
     fn center(&self) -> [f64; 2] {
         let across = self.size[0] as f64 + self.aside as f64;
-        [across / 2.0, self.size[1] as f64 / 2.0]
+        [across / 2.0, (self.size[1] - self.under) as f64 / 2.0]
     }
 
     /// The view as it is around the middle of the whole window.
@@ -179,23 +184,25 @@ impl Camera {
         View { x, y, zoom }
     }
 
-    /// The buttons take `column` at the left. Everything there is, and groups, are shown beside
-    /// them. An open `photo` gets the whole window.
-    pub fn set_column(&mut self, column: f32, photo: bool) {
-        let aside = if photo { 0.0 } else { column };
-        if (self.column, self.aside) == (column, aside) {
+    /// The buttons take `column` at the left, and the timeline takes `bar` at the bottom.
+    /// Everything there is, and groups, are shown beside them. An open `photo` gets the whole
+    /// window.
+    pub fn set_edges(&mut self, column: f32, bar: f32, photo: bool) {
+        let [aside, under] = if photo { [0.0; 2] } else { [column, bar] };
+        if [self.column, self.aside, self.bar, self.under] == [column, aside, bar, under] {
             return;
         }
         if self.strip.is_some() {
-            (self.column, self.aside) = (column, aside);
+            [self.column, self.aside, self.bar, self.under] = [column, aside, bar, under];
             return;
         }
         let all = self.fit_round(self.extent * 2.0);
         let home = [self.target.x, self.target.y] == [0.0; 2]
             && (self.target.zoom / all - 1.0).abs() < 1e-6;
         // Nothing jumps. A flight still leads to the same goal.
-        let [dx, dy] = self.along([(aside - self.aside) as f64 / 2.0, 0.0]);
-        (self.column, self.aside) = (column, aside);
+        let [dx, dy] =
+            self.along([aside - self.aside, self.under - under].map(|by| by as f64 / 2.0));
+        [self.column, self.aside, self.bar, self.under] = [column, aside, bar, under];
         self.view.x += dx / self.view.zoom;
         self.view.y += dy / self.view.zoom;
         if home {
@@ -498,16 +505,16 @@ impl Camera {
 
     /// The same for something round, which needs the same room however it is turned.
     fn fit_round(&self, across: f64) -> f64 {
-        self.fit_inside(across, across, self.column)
+        self.fit_inside(across, across, [self.column, self.bar])
     }
 
     fn fit_upright(&self, width: f64, height: f64) -> f64 {
-        self.fit_inside(width, height, 0.0)
+        self.fit_inside(width, height, [0.0; 2])
     }
 
-    fn fit_inside(&self, width: f64, height: f64, column: f32) -> f64 {
+    fn fit_inside(&self, width: f64, height: f64, taken: [f32; 2]) -> f64 {
         let [w, h] = self.room.unwrap_or(self.size);
-        let w = (w - column).max(1.0);
+        let [w, h] = [(w - taken[0]).max(1.0), (h - taken[1]).max(1.0)];
         let margin = self.margin.unwrap_or([w * 0.05, h * 0.05]);
         let left = |side: f32, margin: f32| (side - 2.0 * margin.min(side * 0.1)) as f64;
         (left(w, margin[0]) / width).min(left(h, margin[1]) / height)

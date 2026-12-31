@@ -2,6 +2,13 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Calendar, terms and shared frames, 2026-12-31
+On the branch `beta/0.6`; the reasons are in `memory.md`.
+- **Calendar** (year, month, week, day). Seen in pictures of a made-up library of 600 photos, 1280x800 and 720x500. **Not tried** with a real library, with fingers, or with 1M photos. The timeline is not there by itself in windows smaller than 700 x 480, such as a phone standing up, so there the calendar needs "Timeline" in the settings first.
+- **Shared frames** (`crates/ui/src/frame.rs`) for six pages, six cards and three side panels. Next, if wanted: one kind of list with rows, which groups, trips and merges each draw themselves.
+- **Terms**: `docs/terms.md`. The table at its end waits for the user.
+- `packaging/test.sh` stops the viewer tests after 60 s. They need 62 s in the cloud container with 4 cores, where they pass without that limit.
+
 ## Trips and the release 0.5.0, 2026-12-31
 From the branch `keep-screen-on`; the reasons are in `memory.md`, how trips work is in `architecture.md`.
 - **Trips** are groups that the user makes. The program finds none by itself any more. Tried with made-up photos of two devices, in landscape and portrait (`ui/tests/viewer/trips.rs`), **not with a real trip**: whether the clues are enough to find out where photos were taken is for the user to say. The limits of a conflict (`APART_KM`) and how long a place counts (`REACH`) are guesses.
@@ -97,7 +104,7 @@ The cloud session of 2026-12-28 ended here (random interface test and thread che
 - Writing corrected dates into files and putting the old ones back (copies first).
 - The new start after a lost graphics card.
 
-**Better on a real machine** (the user agreed to leave these for it): RAW developed by shaders, search by content on the graphics card, Lightroom looks (a test catalog), wireless sync with Android and iOS.
+**Better on a real machine:** see `docs/shelf.md`.
 
 ## Next: 2026-12-27, evening, from the laptop to the cloud
 The session on the laptop has ended. Everything it finished is in `main`, also videos that stay on the graphics card. Begin from `main`.

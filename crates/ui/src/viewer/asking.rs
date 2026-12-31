@@ -65,7 +65,7 @@ impl Viewer {
             return own.list.rewind();
         }
         self.panel.filter.typed(text);
-        self.panel.drawer.scroll_by(f32::MIN);
+        self.panel.side.drawer.scroll_by(f32::MIN);
     }
 
     /// Returns whether the text box of the settings or of the groups has a use for this key.
@@ -101,7 +101,7 @@ impl Viewer {
                 own.list.rewind();
                 return true;
             }
-            self.panel.drawer.scroll_by(f32::MIN);
+            self.panel.side.drawer.scroll_by(f32::MIN);
         }
         true
     }
@@ -878,7 +878,7 @@ impl Viewer {
     pub fn ask_to_restore(&mut self, backup: PathBuf, date: Option<&str>) {
         let name = || backup.file_name().unwrap_or_default().to_string_lossy();
         let when = date.map_or_else(|| name().into_owned(), str::to_owned);
-        self.panel.drawer.open = false;
+        self.panel.side.drawer.open = false;
         let ask = Ask::new("Restore a backup?", "Cancel")
             .text(format!("Go back to the backup {when}?"))
             .text(
@@ -978,20 +978,16 @@ impl Viewer {
         }
     }
 
-    pub(super) fn importing_key(&mut self, shared: &mut Shared, key: Key) {
+    pub(super) fn importing_key(&mut self, key: Key) {
         match key {
             Key::Escape => {
                 if let Some(own) = &mut self.importing {
                     own.close();
                 }
             }
-            Key::Tab(backwards) => self.interaction.move_focus(backwards),
-            Key::Enter | Key::Space if self.interaction.focus.is_some() => {
-                self.interaction.clicked = self.interaction.focus;
-                self.interaction.pointer = None;
+            _ => {
+                self.usual_key(key);
             }
-            Key::Fullscreen => self.key(shared, key),
-            _ => {}
         }
     }
 
@@ -1029,13 +1025,10 @@ impl Viewer {
                     own.close();
                 }
             }
-            Key::Tab(backwards) => self.interaction.move_focus(backwards),
-            Key::Enter | Key::Space if self.interaction.focus.is_some() => {
-                self.interaction.clicked = self.interaction.focus;
-                self.interaction.pointer = None;
+            Key::Undo | Key::Redo => self.key(shared, key),
+            _ => {
+                self.usual_key(key);
             }
-            Key::Undo | Key::Redo | Key::Fullscreen => self.key(shared, key),
-            _ => {}
         }
     }
 

@@ -3,27 +3,20 @@
 //! in and out like everything else that comes and goes.
 
 use crate::appear::Fade;
-use crate::icons::Icon;
+use crate::frame::{card_height, fades, Card, Fades, GAP, OPENING, PADDING};
 use crate::picker::Answer;
 use crate::prompts::{Prompt, Skip};
-use crate::shape::Effect;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 
 /// Logical pixels.
 const WIDTH: f32 = 440.0;
-const PADDING: f32 = 12.0;
-const GAP: f32 = 6.0;
 const LINE: f32 = 20.0;
 const TEXT: f32 = 14.0;
 /// Lines of one text. Longer ones end with dots.
 const MOST_LINES: usize = 6;
-/// Seconds to appear.
-const OPENING: f64 = 0.2;
 /// Seconds that a button is held down for something that cannot be undone.
 pub const HOLD: f64 = 5.0;
-/// How dark it gets behind it.
-const VEIL: f32 = 0.35;
 
 const CLOSE: Id = crate::widgets::Id(3000);
 /// Two boxes below the buttons.
@@ -149,6 +142,8 @@ pub struct Dialog {
     keyed: bool,
 }
 
+fades!(Dialog);
+
 impl Dialog {
     pub fn new(ask: Ask) -> Self {
         Self {
@@ -171,18 +166,6 @@ impl Dialog {
         if self.button().is_none() {
             self.selected = 0;
         }
-    }
-
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
     }
 
     /// Returns whether it is still moving.
@@ -248,9 +231,7 @@ impl Dialog {
     /// Returns what was chosen by tapping. `window` is all of it, and `inside` the part
     /// that nothing covers.
     pub fn draw(&mut self, ui: &mut Widgets, window: Rect, inside: Rect) -> Option<Answer> {
-        let shown = self.fade.shown();
-        ui.inert = !self.fade.is_open();
-        ui.veil(window, VEIL * shown);
+        Card::veil(ui, &self.fade, window);
         // All of it has to be there, so it gets smaller in a tiny window.
         let whole = ui.scale;
         let (mut width, mut lines) = self.layout(ui, inside);
@@ -261,33 +242,14 @@ impl Dialog {
             // Narrower text can need more lines.
             ui.scale *= (inside.h / (self.height(&lines) * ui.scale)).min(1.0);
         }
-        let s = ui.scale;
-        let (gap, row, padding) = (GAP * s, TARGET * s, PADDING * s);
-        let height = self.height(&lines) * s;
-        let area = Rect::new(
-            inside.x + (inside.w - width) / 2.0,
-            inside.y + ((inside.h - height) * 0.3).max(0.0),
-            width,
-            height,
-        );
-        ui.shapes.effect(Effect {
-            origin: [area.x + width / 2.0, area.y],
-            scale: 0.9 + 0.1 * shown,
-            opacity: shown,
-            turn: 0.0,
-        });
-        // Nothing shines through, or it could not be read well.
-        let color = ui.theme.surface;
-        ui.shapes.rounded(area, 16.0 * s, color);
-        ui.surface(area, 16.0);
-        let (left, inner) = (area.x + padding, width - 2.0 * padding);
-        let mut y = area.y + padding / 2.0;
-        ui.label(&self.ask.title, left, y + row / 2.0, inner - row, 16.0, 1.0);
-        let close = Rect::new(area.x + width - padding / 2.0 - row, y, row, row);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
+        let size = [width / ui.scale, self.height(&lines)];
+        let card = Card::begin(ui, &self.fade, CLOSE, inside, size, &self.ask.title);
+        if card.closed {
             self.close();
         }
-        y += row;
+        let s = ui.scale;
+        let (gap, row) = (GAP * s, TARGET * s);
+        let (left, inner, mut y) = (card.left, card.width, card.y);
         for (line, strong) in &lines {
             if let Some(line) = line {
                 let middle = y + LINE * s / 2.0;
@@ -357,9 +319,7 @@ impl Dialog {
                 y += row;
             }
         }
-        ui.shapes.effect(Effect::NONE);
-        ui.inert = false;
-        ui.scale = whole;
+        Card::end(ui, whole);
         answer
     }
 
@@ -392,7 +352,7 @@ impl Dialog {
         } else {
             0.0
         };
-        PADDING / 2.0 + TARGET + texts + GAP + rows * (TARGET + GAP) + boxes + PADDING - GAP
+        card_height(texts + rows * (TARGET + GAP) + boxes)
     }
 }
 

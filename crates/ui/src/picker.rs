@@ -2,8 +2,8 @@
 
 use crate::appear::{Fade, Scroll};
 use crate::counted::counted;
+use crate::frame::{card_height, fades, Card, Fades, GAP, OPENING, PADDING};
 use crate::icons::Icon;
-use crate::shape::Effect;
 use crate::terms::{Terms, MEANINGS};
 use crate::text::Style;
 use crate::text::{erase_last, erase_word};
@@ -22,8 +22,6 @@ use std::sync::Arc;
 
 /// Logical pixels.
 const WIDTH: f32 = 440.0;
-const PADDING: f32 = 12.0;
-const GAP: f32 = 6.0;
 const MOST_ROWS: usize = 6;
 /// Of the search before anything is typed, where the filters are below it.
 const MOST_SEARCH_ROWS: usize = 8;
@@ -33,8 +31,6 @@ const FEWEST_ROWS: usize = 3;
 const DIVIDER: f32 = 24.0;
 /// Of all that fit. More can be reached by typing more.
 const MOST_LENSES: usize = 50;
-/// Seconds to appear.
-const OPENING: f64 = 0.2;
 
 /// Identifiers of the controls.
 const CLOSE: Id = crate::widgets::Id(3000);
@@ -1029,6 +1025,8 @@ fn suggest_forgetting() -> Vec<Suggestion> {
     periods.into_iter().map(one).collect()
 }
 
+fades!(Picker);
+
 impl Picker {
     pub fn new(purpose: Purpose, title: String, text: String, known: &Fields, touch: bool) -> Self {
         let mut picker = Self {
@@ -1293,18 +1291,6 @@ impl Picker {
             Purpose::Rename(_) | Purpose::SaveSearch(_) | Purpose::Note(_) => Vec::new(),
         };
         self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
-    }
-
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
     }
 
     /// Returns whether it is still moving.
@@ -1894,47 +1880,25 @@ impl Picker {
     /// Everything but the search, as a question of its own. Returns what was chosen by
     /// tapping.
     pub fn draw(&mut self, ui: &mut Widgets, inside: Rect, known: &Fields) -> Option<Answer> {
-        let Rect { w, h, .. } = inside;
         let s = ui.scale;
-        let (gap, row, padding) = (GAP * s, TARGET * s, PADDING * s);
-        let width = (WIDTH * s).min(w - 2.0 * padding);
-        let inner = width - 2.0 * padding;
-        let (_, key_rows) = self.key_grid(inner, s);
-        let keys = key_rows as f32 * (row + 4.0 * s);
-        let top = padding + 2.0 * (row + gap);
-        let room = ((h - 2.0 * padding - top - keys) / (row + gap))
-            .floor()
-            .max(1.0) as usize;
+        let (gap, row) = (GAP * s, TARGET * s);
+        let width = (WIDTH * s).min(inside.w - 2.0 * PADDING * s) / s;
+        let (_, key_rows) = self.key_grid((width - 2.0 * PADDING) * s, s);
+        // The text, and the keys below it.
+        let fixed = TARGET + key_rows as f32 * (TARGET + 4.0);
+        let room = inside.h / s - 2.0 * PADDING - card_height(fixed);
+        let room = (room / (TARGET + GAP)).floor().max(1.0) as usize;
         let visible = if self.is_alone() {
             1
         } else {
             self.suggestions.len().min(room).min(self.most_rows())
         };
-        let height = top + visible as f32 * (row + gap) + keys + padding - gap;
-        let area = Rect::new(
-            inside.x + (w - width) / 2.0,
-            inside.y + ((h - height) * 0.3).max(0.0),
-            width,
-            height,
-        );
-        ui.inert = !self.fade.is_open();
-        let shown = self.fade.shown();
-        ui.shapes.effect(Effect {
-            origin: [area.x + width / 2.0, area.y],
-            scale: 0.9 + 0.1 * shown,
-            opacity: shown,
-            turn: 0.0,
-        });
-        ui.surface(area, 16.0);
-        let left = area.x + padding;
-        let mut y = area.y + padding / 2.0;
-        ui.label(&self.title, left, y + row / 2.0, inner - row, 15.0, 0.85);
-        let close = Rect::new(area.x + width - padding / 2.0 - row, y, row, row);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
+        let height = card_height(fixed + visible as f32 * (TARGET + GAP));
+        let card = Card::begin(ui, &self.fade, CLOSE, inside, [width, height], &self.title);
+        if card.closed {
             self.close();
         }
-        y += row + gap;
-
+        let (left, inner, mut y) = (card.left, card.width, card.y);
         let field = Rect::new(left, y, inner, row);
         self.draw_field(ui, field);
         y += row + gap;
@@ -1946,8 +1910,7 @@ impl Picker {
         y += rows;
 
         self.draw_keys(ui, left, y, inner, known);
-        ui.shapes.effect(Effect::NONE);
-        ui.inert = false;
+        Card::end(ui, s);
         answer
     }
 }

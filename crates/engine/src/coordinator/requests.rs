@@ -240,7 +240,7 @@ impl Coordinator {
             }
             Command::ShapeGrid(id, shape) => {
                 let before = self.shapes.insert(id, shape);
-                if self.preferences.grid && before != Some(shape) {
+                if self.preferences.in_rows() && before != Some(shape) {
                     self.changed_by_user();
                 }
             }

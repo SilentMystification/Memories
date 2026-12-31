@@ -3,6 +3,7 @@
 //! Lengths are in photo units: a photo's diagonal is 1, whatever its shape, so
 //! photos whose centers are at least 1 apart never overlap.
 
+pub mod calendar;
 mod criteria;
 mod grid;
 mod motion;
@@ -13,6 +14,7 @@ mod scatter;
 mod settle;
 mod tight;
 
+pub use calendar::{Calendar, Cell, CellKind, Period};
 pub use criteria::{layout_name, Criterion, NO_KEY};
 pub use grid::{Block, Shape, PHOTO as GRID_PHOTO};
 
@@ -149,6 +151,8 @@ pub struct Layout {
     pub blocks: Vec<Block>,
     /// How they were asked to be, if they are in a grid.
     pub shape: Option<Shape>,
+    /// All places of a calendar, if they are in one.
+    pub cells: Vec<Cell>,
 }
 
 impl Layout {

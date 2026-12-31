@@ -10,9 +10,11 @@ use crate::choosing::{self, Choosing, Lasso, Way};
 use crate::counted::counted;
 use crate::dialog::{Ask, Dialog};
 use crate::editor::{self, Editor, Verdict};
+use crate::frame::Fades;
 
 mod answers;
 mod asking;
+mod calendar;
 mod choosing_in_menu;
 mod controls;
 mod drawing;
@@ -607,7 +609,7 @@ impl Viewer {
             gestures: Recognizer::new(scale),
             interaction: Interaction::default(),
             ui_pointer: None,
-            panel: Panel::default(),
+            panel: Panel::new(),
             help: Help::default(),
             arrivals: Arrivals::default(),
             library: Library::default(),
@@ -720,9 +722,9 @@ impl Viewer {
     /// system its bars. Photos are still drawn there.
     pub fn set_insets(&mut self, insets: [f32; 4]) {
         self.insets = insets;
-        self.panel.insets = insets;
-        self.help.insets = insets;
-        self.arrivals.insets = insets;
+        self.panel.side.insets = insets;
+        self.help.side.insets = insets;
+        self.arrivals.side.insets = insets;
     }
 
     /// The window is larger than the screen in its middle, which the controls and an opened
@@ -731,7 +733,11 @@ impl Viewer {
         self.room = room;
         self.camera.set_room(room);
         let apart = room.is_some();
-        (self.panel.apart, self.help.apart, self.arrivals.apart) = (apart, apart, apart);
+        (
+            self.panel.side.apart,
+            self.help.side.apart,
+            self.arrivals.side.apart,
+        ) = (apart, apart, apart);
     }
 
     /// Where one photo at a time is shown.
@@ -797,7 +803,7 @@ impl Viewer {
         }
         self.close_menu();
         self.close_picker();
-        self.panel.drawer.open = false;
+        self.panel.side.drawer.open = false;
         match self.arrival.as_mut().filter(|arrival| arrival.is_open()) {
             Some(arrival) => arrival.add(paths),
             None => self.arrival = Some(Arrival::new(paths)),
@@ -953,7 +959,7 @@ impl Viewer {
             let room = self.size[0] >= arrivals::ROOM * self.scale;
             let free = !self.panel.is_open() && !self.help.is_open() && !self.is_covered();
             if room && free && !shared.preferences.is_silenced(arrivals::NAME) {
-                self.arrivals.drawer.open = true;
+                self.arrivals.side.drawer.open = true;
             }
         }
         let _scope = scope("take a new scene").of(scene.base.len());
@@ -983,6 +989,9 @@ impl Viewer {
         }
         // From the cloud to the grid or back. What was in the middle stays there.
         let changed = scene.layout.is_grid() != self.scene.layout.is_grid();
+        // The same between the grid and the calendar, and from years to weeks.
+        let period = |scene: &Scene| scene.layout.shape?.calendar.map(|own| own.period);
+        let turned = period(&scene) != period(&self.scene) && scene.search == self.scene.search;
         // The same in a grid, for the photo below the fingers that changed its size.
         let kept = changed || self.scene.layout.is_grid();
         let pivot = self.grid.pivot.take();
@@ -1084,7 +1093,7 @@ impl Viewer {
         if self.scene.base.is_empty() {
             // What is found next comes from where the view is.
             self.placed &= !self.scene.search.is_empty();
-        } else if !self.placed || (regrouped && self.focused.is_none()) {
+        } else if !self.placed || (regrouped && !turned && self.focused.is_none()) {
             if !self.is_main() && self.scene.base.len() == 1 {
                 self.open_photo(Some(0));
             } else {
@@ -1218,12 +1227,12 @@ impl Viewer {
         }
         let drawer = if self.finder.contains(at) {
             &mut self.finder.drawer
-        } else if self.panel.rect(size, scale).contains(at) {
-            &mut self.panel.drawer
-        } else if self.help.rect(size, scale).contains(at) {
-            &mut self.help.drawer
-        } else if self.arrivals.rect(size, scale).contains(at) {
-            &mut self.arrivals.drawer
+        } else if self.panel.side.rect(size, scale).contains(at) {
+            &mut self.panel.side.drawer
+        } else if self.help.side.rect(size, scale).contains(at) {
+            &mut self.help.side.drawer
+        } else if self.arrivals.side.rect(size, scale).contains(at) {
+            &mut self.arrivals.side.drawer
         } else {
             return None;
         };
@@ -1470,11 +1479,20 @@ impl Viewer {
                 } else if self.finder.contains(at) {
                     self.finder.drawer.scroll_by(-notches * 60.0 * self.scale);
                 } else if self.over_panel(at) {
-                    self.panel.drawer.scroll_by(-notches * 60.0 * self.scale);
+                    self.panel
+                        .side
+                        .drawer
+                        .scroll_by(-notches * 60.0 * self.scale);
                 } else if self.over_help(at) {
-                    self.help.drawer.scroll_by(-notches * 60.0 * self.scale);
+                    self.help
+                        .side
+                        .drawer
+                        .scroll_by(-notches * 60.0 * self.scale);
                 } else if self.over_arrivals(at) {
-                    self.arrivals.drawer.scroll_by(-notches * 60.0 * self.scale);
+                    self.arrivals
+                        .side
+                        .drawer
+                        .scroll_by(-notches * 60.0 * self.scale);
                 } else if self.scrolls() && !self.is_covered() && !self.strip {
                     self.wheel_in_grid(shared, at, notches);
                 } else {
@@ -1490,11 +1508,11 @@ impl Viewer {
                 if self.finder.contains(self.cursor) {
                     self.finder.drawer.scroll_by(-dy);
                 } else if self.over_panel(self.cursor) {
-                    self.panel.drawer.scroll_by(-dy);
+                    self.panel.side.drawer.scroll_by(-dy);
                 } else if self.over_help(self.cursor) {
-                    self.help.drawer.scroll_by(-dy);
+                    self.help.side.drawer.scroll_by(-dy);
                 } else if self.over_arrivals(self.cursor) {
-                    self.arrivals.drawer.scroll_by(-dy);
+                    self.arrivals.side.drawer.scroll_by(-dy);
                 } else if !self.is_covered() {
                     self.zooming_on = None;
                     self.camera.pan(dx, dy);
@@ -1549,7 +1567,7 @@ impl Viewer {
                 self.browsed(shared, chosen);
             }
             Input::Key(key) if self.importing.as_ref().is_some_and(|own| own.is_open()) => {
-                self.importing_key(shared, key);
+                self.importing_key(key);
             }
             Input::Key(key) if self.metadata.as_ref().is_some_and(|own| own.is_open()) => {
                 self.metadata_key(shared, key);
@@ -1727,8 +1745,12 @@ impl Viewer {
         });
         let column = self.column(shared);
         let grid = self.scene.layout.is_grid();
+        let bar = match self.has_timeline(shared) && !self.scene.timeline.counts.is_empty() {
+            true => timeline::HEIGHT * self.scale,
+            false => 0.0,
+        };
         self.camera
-            .set_column(column, grid || self.focused.is_some());
+            .set_edges(column, bar, grid || self.focused.is_some());
         self.hold_grid();
         let mut busy = self.while_fitting(|camera| camera.update(seconds));
         self.keep_grid(shared, busy);
@@ -1757,9 +1779,9 @@ impl Viewer {
         if self.is_main() && self.panel.is_open() && desktop {
             shared.look_outside();
         }
-        busy |= self.panel.drawer.update(seconds);
-        busy |= self.help.drawer.update(seconds);
-        busy |= self.arrivals.drawer.update(seconds);
+        busy |= self.panel.side.drawer.update(seconds);
+        busy |= self.help.side.drawer.update(seconds);
+        busy |= self.arrivals.side.drawer.update(seconds);
         if let Some(menu) = &mut self.menu {
             busy |= menu.update(seconds);
         }
@@ -1963,6 +1985,7 @@ impl Viewer {
         self.shapes.clear();
         self.corners.clear();
         self.draw_groups(shared);
+        self.draw_cells(shared);
         self.draw_absent(shared);
         let shapes_below = self.shapes.list.len() as u32;
         self.draw_troubles(shared);

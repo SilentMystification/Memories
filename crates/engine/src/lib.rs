@@ -82,8 +82,8 @@ pub use memories_catalog::{
 };
 pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE, NO_DEVICE};
 pub use memories_cluster::{
-    liveliness, tilt, Block, Criterion, Group, Layout, Level, Placed, Shape, DRIFT, GROUP_DRIFT,
-    MAX_LEVELS, MOST_CRITERIA, ROCKING, TILT,
+    calendar, liveliness, tilt, Block, Calendar, Cell, CellKind, Criterion, Group, Layout, Level,
+    Period, Placed, Shape, DRIFT, GROUP_DRIFT, MAX_LEVELS, MOST_CRITERIA, NO_KEY, ROCKING, TILT,
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{
@@ -216,6 +216,8 @@ pub struct Preferences {
     pub spacing: u8,
     /// Photos are in rows and columns, and not in a cloud.
     pub grid: bool,
+    /// Photos are in the cells of a calendar, whatever `grid` says.
+    pub calendar: Option<Period>,
     /// Photos have the colors of their groups, and not those of their labels.
     pub group_colors: bool,
     /// Looking for faces keeps at most this share of the processors busy, in percent.
@@ -368,6 +370,11 @@ impl Preferences {
     /// What the limits for recognition can be, in percent. 100 is no limit.
     pub const LIMITS: [u8; 5] = [25, 50, 75, 90, 100];
 
+    /// Photos are in rows, as a grid or in a calendar.
+    pub fn in_rows(&self) -> bool {
+        self.grid || self.calendar.is_some()
+    }
+
     pub fn moves(&self) -> bool {
         self.motion && !self.still
     }
@@ -397,6 +404,7 @@ impl Default for Preferences {
             criteria: vec![Criterion::Year, Criterion::Day],
             spacing: 100,
             grid: false,
+            calendar: None,
             group_colors: false,
             processor_limit: 90,
             card_limit: 90,

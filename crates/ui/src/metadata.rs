@@ -7,22 +7,15 @@ use std::collections::{BTreeSet, HashMap};
 use memories_engine::{fields, PhotoId, Snapshot};
 
 use crate::appear::Fade;
-use crate::icons::Icon;
-use crate::shape::Effect;
+use crate::frame::{card_height, fades, Card, Fades, GAP, OPENING};
 use crate::text::Style;
 use crate::theme::alpha;
-use crate::widgets::{Id, Widgets, TARGET};
+use crate::widgets::{Id, Widgets};
 use crate::Rect;
 
 /// Logical pixels.
 const WIDTH: f32 = 440.0;
-const PADDING: f32 = 12.0;
-const GAP: f32 = 6.0;
 const ROW: f32 = 56.0;
-/// Seconds to appear.
-const OPENING: f64 = 0.2;
-/// How dark it gets behind it.
-const VEIL: f32 = 0.35;
 const VARIES: &str = "Varies within selection…";
 
 pub const CLOSE: Id = crate::widgets::Id(3300);
@@ -180,6 +173,8 @@ pub struct Metadata {
     fade: Fade,
 }
 
+fades!(Metadata);
+
 impl Metadata {
     pub fn new(photo: PhotoId, photos: Vec<PhotoId>) -> Self {
         Self {
@@ -189,18 +184,6 @@ impl Metadata {
             lines: Vec::new(),
             fade: Fade::new(OPENING),
         }
-    }
-
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
     }
 
     pub fn update(&mut self, seconds: f64) -> bool {
@@ -225,43 +208,21 @@ impl Metadata {
             self.lines = lines.into();
             self.read = Some(snapshot.version);
         }
-        let visible = self.fade.shown();
-        ui.inert = !self.fade.is_open();
-        ui.veil(window, VEIL * visible);
+        Card::veil(ui, &self.fade, window);
         // All of it has to be there, so it gets smaller in a tiny window.
         let whole = ui.scale;
-        let height = 2.0 * PADDING + TARGET + Line::ALL.len() as f32 * (ROW + GAP);
-        ui.scale *= (inside.h / (height * ui.scale)).min(1.0);
-        let s = ui.scale;
-        let (gap, row, padding) = (GAP * s, TARGET * s, PADDING * s);
-        let (width, height) = ((WIDTH * s).min(inside.w), height * s);
-        let area = Rect::new(
-            inside.x + (inside.w - width) / 2.0,
-            inside.y + ((inside.h - height) * 0.3).max(0.0),
-            width,
-            height,
-        );
-        ui.shapes.effect(Effect {
-            origin: [area.x + width / 2.0, area.y],
-            scale: 0.9 + 0.1 * visible,
-            opacity: visible,
-            turn: 0.0,
-        });
-        let color = ui.theme.surface;
-        ui.shapes.rounded(area, 16.0 * s, color);
-        ui.surface(area, 16.0);
-        let (left, inner) = (area.x + padding, width - 2.0 * padding);
-        let mut y = area.y + padding;
+        let height = card_height(Line::ALL.len() as f32 * (ROW + GAP) - GAP);
+        ui.scale = whole.min(inside.h / height);
         let title = match self.photos.len() {
             1 => "Edit metadata".to_owned(),
             count => format!("Edit metadata of {count} photos"),
         };
-        ui.label(&title, left, y + row / 2.0, inner - row, 16.0, 1.0);
-        let close = Rect::new(area.x + width - padding / 2.0 - row, y, row, row);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
+        let card = Card::begin(ui, &self.fade, CLOSE, inside, [WIDTH, height], &title);
+        if card.closed {
             self.close();
         }
-        y += row + gap;
+        let (s, gap) = (ui.scale, GAP * ui.scale);
+        let (left, inner, mut y) = (card.left, card.width, card.y);
         let mut pressed = None;
         for (i, (line, value)) in Line::ALL.iter().zip(&self.lines).enumerate() {
             let rect = Rect::new(left, y, inner, ROW * s);
@@ -294,9 +255,7 @@ impl Metadata {
             }
             y += ROW * s + gap;
         }
-        ui.shapes.effect(Effect::NONE);
-        ui.scale = whole;
-        ui.inert = false;
+        Card::end(ui, whole);
         pressed
     }
 }

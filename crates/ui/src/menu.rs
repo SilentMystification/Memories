@@ -3,6 +3,7 @@
 
 use crate::appear::Fade;
 use crate::emblem;
+use crate::frame::fades;
 use crate::icons::Icon;
 use crate::overlay::bytes;
 use crate::people::faces_in;
@@ -296,6 +297,8 @@ fn files_of(scene: &Scene, index: usize) -> usize {
     });
     files.sum()
 }
+
+fades!(Menu);
 
 impl Menu {
     /// For the photo and the group at a place. `None` if there is neither.
@@ -798,19 +801,6 @@ impl Menu {
             }
         }
         entries
-    }
-
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    /// It has closed and can be dropped.
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
     }
 
     /// Returns whether it is still moving.

@@ -1,8 +1,8 @@
 //! The settings panel that slides in from the right.
 
-use crate::appear::Drawer;
 use crate::counted::counted;
 use crate::filter::{Filter, Parts};
+use crate::frame::{Side, SidePanel, GAP};
 use crate::icons::Icon;
 use crate::notices::{NOT_LATER, NOT_THIS};
 use crate::prompts::Prompt;
@@ -20,9 +20,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Logical pixels.
-const WIDTH: f32 = 400.0;
-const PADDING: f32 = 20.0;
-const GAP: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -146,12 +143,8 @@ impl Tab {
 #[derive(Default)]
 pub struct Panel {
     pub tab: Tab,
-    pub drawer: Drawer,
+    pub side: SidePanel,
     pub filter: Filter,
-    /// Parts of the window that the system covers: left, top, right, bottom.
-    pub insets: [f32; 4],
-    /// Other screens are beside it, which it leaves free.
-    pub apart: bool,
     /// Whether the debug overlay is on. Not a preference: it ends with the app.
     pub overlay: bool,
     /// Whether the bar with all months is there, by itself or because the user wants it.
@@ -358,27 +351,25 @@ pub struct Shown<'a> {
 }
 
 impl Panel {
-    pub fn is_open(&self) -> bool {
-        self.drawer.open
+    pub fn new() -> Self {
+        Self {
+            side: SidePanel::new(Side::Right),
+            ..Self::default()
+        }
     }
 
-    pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
-        if self.apart {
-            let width = WIDTH * scale;
-            let edge = w - self.insets[2];
-            return Rect::new(edge - width * self.drawer.shown(), 0.0, width, h);
-        }
-        let width = (WIDTH * scale + self.insets[2]).min(w);
-        Rect::new(w - width * self.drawer.shown(), 0.0, width, h)
+    pub fn is_open(&self) -> bool {
+        self.side.drawer.open
     }
 
     /// Scrolls so that the control with the keyboard focus is visible.
     pub fn reveal(&mut self, target: Rect, window: [f32; 2], scale: f32) {
-        let top = self.insets[1] + (2.0 * TARGET + 3.0 * GAP) * scale;
+        let top = self.side.insets[1] + (2.0 * TARGET + 3.0 * GAP) * scale;
         if target.y < top {
-            self.drawer.scroll_by(target.y - top);
+            self.side.drawer.scroll_by(target.y - top);
         } else if target.y + target.h > window[1] {
-            self.drawer
+            self.side
+                .drawer
                 .scroll_by(target.y + target.h - window[1] + GAP * scale);
         }
     }
@@ -392,21 +383,17 @@ impl Panel {
         shared: &Shown,
     ) -> Option<Change> {
         let s = ui.scale;
-        let panel = self.rect(window, s);
-        ui.surface(panel, 0.0);
+        let contents = self.side.begin(ui, window);
+        let (panel, left, width) = (contents.panel, contents.left, contents.width);
         let mut change = None;
-        let [_, above, beside, below] = self.insets;
-        let beside = if self.apart { 0.0 } else { beside };
-        let left = panel.x + PADDING * s;
-        let width = panel.w - 2.0 * PADDING * s - beside;
         let target = TARGET * s;
         let gap = GAP * s;
 
-        let field = Rect::new(left, above + gap, width - target - gap, target);
+        let field = Rect::new(left, contents.y, width - target - gap, target);
         self.filter.draw(ui, FILTER, field, "Search Settings...");
         let words = self.filter.words();
         let searching = !words.is_empty();
-        let close = Rect::new(left + width - target, above + gap, target, target);
+        let close = Rect::new(left + width - target, contents.y, target, target);
         if ui
             .called("Close the settings")
             .icon_button(CLOSE, close, Icon::Close)
@@ -419,20 +406,20 @@ impl Panel {
         let wide = (width - gap * (count - 1.0)) / count;
         for (i, tab) in Tab::ALL.into_iter().enumerate() {
             let x = left + i as f32 * (wide + gap);
-            let rect = Rect::new(x, above + target + 2.0 * gap, wide, target);
+            let rect = Rect::new(x, contents.y + target + gap, wide, target);
             let front = self.tab == tab && !searching;
             if tab_button(ui, TABS + i as u64, rect, tab, front) {
                 self.tab = tab;
                 self.filter.clear();
-                self.drawer.scroll_by(f32::MIN);
+                self.side.drawer.scroll_by(f32::MIN);
             }
         }
         let tint = self.tab.color();
-        let top = above + 2.0 * target + 3.0 * gap;
+        let top = contents.y + 2.0 * (target + gap);
         let stripe = Rect::new(panel.x, top, 4.0 * s, window[1] - top);
         ui.shapes.rounded(stripe, 0.0, tint);
         ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
-        let mut y = self.drawer.start(top);
+        let mut y = self.side.drawer.start(top);
         // All kinds of settings are looked through at once.
         let (all, one) = (Tab::ALL, [self.tab]);
         let tabs = if searching { &all[..] } else { &one[..] };
@@ -465,8 +452,8 @@ impl Panel {
             y += target;
         }
         ui.look_for(Vec::new());
-        y += gap + below;
-        self.drawer.end(y, window[1]);
+        y += gap + contents.below;
+        self.side.drawer.end(y, window[1]);
         ui.clip(None);
         change
     }
@@ -1686,6 +1673,8 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Year => "Year",
         Criterion::Month => "Month",
         Criterion::Day => "Day",
+        Criterion::Week => "Week",
+        Criterion::Hour => "Hour",
         Criterion::CreatedYear => "File year",
         Criterion::CreatedMonth => "File month",
         Criterion::CreatedDay => "File day",

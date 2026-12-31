@@ -1,7 +1,7 @@
 //! What came with an import: a panel at the left with a card for each camera, which says what
 //! the files say themselves. What they do not say can be added there.
 
-use crate::appear::Drawer;
+use crate::frame::{SidePanel, GAP};
 use crate::icons::Icon;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
@@ -18,9 +18,6 @@ pub const ALONE: Id = crate::widgets::Id(4203);
 pub const CARDS: Id = crate::widgets::Id(4210);
 
 /// Logical pixels.
-const WIDTH: f32 = 400.0;
-const PADDING: f32 = 16.0;
-const GAP: f32 = 8.0;
 /// It opens by itself only in windows that have room beside it.
 pub const ROOM: f32 = 1000.0;
 /// Its name among what the user has switched off.
@@ -41,11 +38,7 @@ pub enum Wish {
 
 #[derive(Default)]
 pub struct Arrivals {
-    pub drawer: Drawer,
-    /// Parts of the window that the system covers: left, top, right, bottom.
-    pub insets: [f32; 4],
-    /// Other screens are beside it, which it leaves free.
-    pub apart: bool,
+    pub side: SidePanel,
     /// Which import is shown.
     import: u32,
     /// The last one that was seen. `None` before the first scene.
@@ -59,17 +52,7 @@ pub struct Arrivals {
 
 impl Arrivals {
     pub fn is_open(&self) -> bool {
-        self.drawer.open
-    }
-
-    pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
-        if self.apart {
-            let width = WIDTH * scale;
-            let x = self.insets[0] + width * (self.drawer.shown() - 1.0);
-            return Rect::new(x, 0.0, width, h);
-        }
-        let width = (WIDTH * scale + self.insets[0]).min(w);
-        Rect::new(width * (self.drawer.shown() - 1.0), 0.0, width, h)
+        self.side.drawer.open
     }
 
     /// For each new scene. Returns whether the user has just added something that was not
@@ -83,7 +66,7 @@ impl Arrivals {
             self.import = import.id;
         }
         self.seen = Some(last.map_or(0, |last| last.id));
-        if self.drawer.open || self.drawer.is_visible() || asked.is_some() {
+        if self.side.drawer.open || self.side.drawer.is_visible() || asked.is_some() {
             self.read(snapshot);
         }
         asked.is_some()
@@ -94,9 +77,9 @@ impl Arrivals {
         if let Some(last) = next_import(snapshot, u32::MAX, false) {
             self.import = last.id;
             self.read(snapshot);
-            self.drawer.open = true;
+            self.side.drawer.open = true;
         }
-        self.drawer.open
+        self.side.drawer.open
     }
 
     pub fn turn(&mut self, snapshot: &Snapshot, later: bool) {
@@ -136,15 +119,11 @@ impl Arrivals {
 
     pub fn draw(&mut self, ui: &mut Widgets, window: [f32; 2], alone: bool) -> Option<Wish> {
         let s = ui.scale;
-        let panel = self.rect(window, s);
-        ui.surface(panel, 0.0);
-        let [beside, above, _, below] = self.insets;
-        let beside = if self.apart { 0.0 } else { beside };
+        let contents = self.side.begin(ui, window);
+        let (panel, left, width) = (contents.panel, contents.left, contents.width);
         let (gap, target) = (GAP * s, TARGET * s);
-        let left = panel.x + beside + PADDING * s;
-        let width = panel.w - beside - 2.0 * PADDING * s;
         let mut wish = None;
-        let top = above + gap;
+        let top = contents.y;
         let mut right = left + width - target;
         // Not while it slides in, when they would be outside the window.
         if panel.x >= 0.0 {
@@ -165,7 +144,7 @@ impl Arrivals {
 
         let top = top + target + gap;
         ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
-        let mut y = self.drawer.start(top);
+        let mut y = self.side.drawer.start(top);
         for (i, group) in self.groups.iter().take(MOST).enumerate() {
             let line = 20.0 * s;
             let facts = facts(group);
@@ -231,8 +210,8 @@ impl Arrivals {
         if ui.toggle(ALONE, rect, "Open this after each import", "", alone) {
             wish = Some(Wish::Alone(!alone));
         }
-        y += target + gap + below;
-        self.drawer.end(y, window[1]);
+        y += target + gap + contents.below;
+        self.side.drawer.end(y, window[1]);
         ui.clip(None);
         wish
     }

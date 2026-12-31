@@ -3,6 +3,7 @@
 //! swipes just the same.
 
 use crate::appear::Fade;
+use crate::frame::{fades, OPENING};
 use crate::icons::Icon;
 use crate::photos::Place;
 use crate::shape::Effect;
@@ -27,7 +28,6 @@ const AGAIN: Id = crate::widgets::Id(4510);
 /// One for each number.
 const TARGETS: Id = crate::widgets::Id(4520);
 
-const OPENING: f64 = 0.2;
 /// Seconds for a photo to go away.
 const LEAVING: f64 = 0.16;
 /// Logical pixels.
@@ -81,6 +81,8 @@ pub struct Sorter {
     offset: Point,
 }
 
+fades!(Sorter);
+
 impl Sorter {
     pub fn new(source: Source, scene: &Scene, first: Option<PhotoId>) -> Self {
         let known = &scene.snapshot.fields;
@@ -115,26 +117,6 @@ impl Sorter {
             out.at = place;
         }
         out
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn covers(&self) -> bool {
-        self.fade.shown() == 1.0
-    }
-
-    pub fn shown(&self) -> f32 {
-        self.fade.shown()
     }
 
     pub fn is_empty(&self) -> bool {

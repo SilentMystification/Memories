@@ -1,8 +1,7 @@
 //! Asks what to do with files and folders that were dropped or chosen.
 
 use crate::appear::Fade;
-use crate::icons::Icon;
-use crate::shape::Effect;
+use crate::frame::{card_height, fades, Card, Fades, GAP, OPENING};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{is_lightroom_catalog, Bring};
@@ -10,11 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// Logical pixels.
 const WIDTH: f32 = 460.0;
-const PADDING: f32 = 16.0;
-const GAP: f32 = 8.0;
 const ROW: f32 = 60.0;
-/// Seconds to appear.
-const OPENING: f64 = 0.2;
 
 /// Identifiers of the controls.
 const CLOSE: Id = crate::widgets::Id(3200);
@@ -100,6 +95,8 @@ fn title(paths: &[PathBuf]) -> String {
     }
 }
 
+fades!(Arrival);
+
 impl Arrival {
     pub fn new(paths: Vec<PathBuf>) -> Self {
         Self {
@@ -123,18 +120,6 @@ impl Arrival {
         self.title = title(&self.paths);
     }
 
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
         self.fade.update(seconds)
@@ -147,37 +132,15 @@ impl Arrival {
         let ways = ways(&self.paths);
         let files = ways == FILES;
         let (rows, lines) = (ways.len() as f32, 1.0 + files as u32 as f32);
-        let full = 2.0 * PADDING + lines * TARGET + rows * ROW + (rows + lines - 1.0) * GAP;
-        ui.scale = window_scale.min(inside.h / full);
-        let s = ui.scale;
-        let (gap, target, row) = (GAP * s, TARGET * s, ROW * s);
-        let padding = PADDING * s;
-        let width = (WIDTH * s).min(inside.w - 2.0 * gap);
-        let height = full * s;
-        let area = Rect::new(
-            inside.x + (inside.w - width) / 2.0,
-            inside.y + ((inside.h - height) * 0.4).max(0.0),
-            width,
-            height,
-        );
-        let shown = self.fade.shown();
-        ui.inert = !self.fade.is_open();
-        ui.shapes.effect(Effect {
-            origin: [area.x + width / 2.0, area.y + height / 2.0],
-            scale: 0.9 + 0.1 * shown,
-            opacity: shown,
-            turn: 0.0,
-        });
-        ui.surface(area, 16.0);
-        let (left, inner) = (area.x + padding, width - 2.0 * padding);
-        let mut y = area.y + padding;
-        let middle = y + target / 2.0;
-        ui.label(&self.title, left, middle, inner - target - gap, 17.0, 1.0);
-        let close = Rect::new(left + inner - target, y, target, target);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
+        let height = card_height((lines - 1.0) * (TARGET + GAP) + rows * (ROW + GAP) - GAP);
+        ui.scale = window_scale.min(inside.h / height);
+        let card = Card::begin(ui, &self.fade, CLOSE, inside, [WIDTH, height], &self.title);
+        if card.closed {
             self.close();
         }
-        y += target + gap;
+        let s = ui.scale;
+        let (gap, target, row) = (GAP * s, TARGET * s, ROW * s);
+        let (left, inner, mut y) = (card.left, card.width, card.y);
         let mut answer = None;
         for (i, (way, label, note)) in ways.iter().enumerate() {
             let rect = Rect::new(left, y, inner, row);
@@ -199,9 +162,7 @@ impl Arrival {
                 answer = Some(Answer::Place);
             }
         }
-        ui.shapes.effect(Effect::NONE);
-        ui.inert = false;
-        ui.scale = window_scale;
+        Card::end(ui, window_scale);
         if matches!(answer, Some(Answer::Bring(..) | Answer::Lightroom(..))) {
             self.close();
         }

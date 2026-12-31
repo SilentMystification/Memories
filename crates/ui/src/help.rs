@@ -1,15 +1,12 @@
 //! All shortcuts, on a panel that slides in from the left.
 
-use crate::appear::Drawer;
+use crate::frame::{SidePanel, GAP};
 use crate::icons::Icon;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 
 /// Logical pixels.
-const WIDTH: f32 = 400.0;
-const PADDING: f32 = 20.0;
-const GAP: f32 = 8.0;
 const ROW: f32 = 34.0;
 const CLOSE: Id = crate::widgets::Id(1111);
 
@@ -180,48 +177,30 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
 
 #[derive(Default)]
 pub struct Help {
-    pub drawer: Drawer,
-    /// Parts of the window that the system covers: left, top, right, bottom.
-    pub insets: [f32; 4],
-    /// Other screens are beside it, which it leaves free.
-    pub apart: bool,
+    pub side: SidePanel,
 }
 
 impl Help {
     pub fn is_open(&self) -> bool {
-        self.drawer.open
-    }
-
-    pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
-        if self.apart {
-            let width = WIDTH * scale;
-            let x = self.insets[0] + width * (self.drawer.shown() - 1.0);
-            return Rect::new(x, 0.0, width, h);
-        }
-        let width = (WIDTH * scale + self.insets[0]).min(w);
-        Rect::new(width * (self.drawer.shown() - 1.0), 0.0, width, h)
+        self.side.drawer.open
     }
 
     pub fn draw(&mut self, ui: &mut Widgets, window: [f32; 2]) {
         let s = ui.scale;
-        let panel = self.rect(window, s);
-        ui.surface(panel, 0.0);
-        let [beside, above, _, below] = self.insets;
-        let beside = if self.apart { 0.0 } else { beside };
+        let contents = self.side.begin(ui, window);
+        let (panel, left, width) = (contents.panel, contents.left, contents.width);
         let (gap, target) = (GAP * s, TARGET * s);
-        let left = panel.x + beside + PADDING * s;
-        let width = panel.w - beside - 2.0 * PADDING * s;
-        let middle = above + gap + target / 2.0;
+        let middle = contents.y + target / 2.0;
         ui.label("Shortcuts", left, middle, width, 20.0, 1.0);
-        let close = Rect::new(left + width - target, above + gap, target, target);
+        let close = Rect::new(left + width - target, contents.y, target, target);
         // Not while it slides in, when it would be outside the window.
         if close.x >= 0.0 && ui.icon_button(CLOSE, close, Icon::Close) {
-            self.drawer.open = false;
+            self.side.drawer.open = false;
         }
 
-        let top = above + target + 2.0 * gap;
+        let top = contents.y + target + gap;
         ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
-        let mut y = self.drawer.start(top);
+        let mut y = self.side.drawer.start(top);
         for (heading, rows) in SHORTCUTS {
             y += 10.0 * s;
             ui.label(heading, left, y + 10.0 * s, width, 13.0, 0.7);
@@ -251,8 +230,8 @@ impl Help {
                 y += ROW * s;
             }
         }
-        y += 2.0 * gap + below;
-        self.drawer.end(y, window[1]);
+        y += 2.0 * gap + contents.below;
+        self.side.drawer.end(y, window[1]);
         ui.clip(None);
     }
 }

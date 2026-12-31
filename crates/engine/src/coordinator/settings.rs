@@ -173,6 +173,11 @@ const SETTINGS: &[Setting] = &[
     setting!("grid", |p| (p.grid as u8).to_string(), |p, value| p.grid =
         value == "1"),
     setting!(
+        "calendar",
+        |p| p.calendar.map_or("", Period::name).to_owned(),
+        |p, value| p.calendar = Period::from_name(value)
+    ),
+    setting!(
         "group_colors",
         |p| (p.group_colors as u8).to_string(),
         |p, value| p.group_colors = value == "1"

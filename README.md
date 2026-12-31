@@ -16,6 +16,8 @@ This needs [Rust](https://rustup.rs) and a C compiler. [docs/building.md](docs/b
 | [docs/building.md](docs/building.md) | Installing the tools, building, first test, what to do if it fails |
 | [docs/development.md](docs/development.md) | Daily work, measurements, controls |
 | [docs/architecture.md](docs/architecture.md) | How the parts fit together, and why |
+| [docs/terms.md](docs/terms.md) | The words that we use, and what they mean |
+| [docs/shelf.md](docs/shelf.md) | Ideas that wait, and what is agreed next |
 | [docs/handoff.md](docs/handoff.md) | What is done, what is not verified, open questions |
 | [CLAUDE.md](CLAUDE.md) | Rules for everyone who changes the code, people and agents |
 

@@ -3,7 +3,7 @@
 GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/architecture.md` before changing a crate boundary.
 
 ## Commands
-- New machine: `docs/building.md`. State of the work and what is unverified: `docs/handoff.md`. Decisions of the user: `memory.md`
+- New machine: `docs/building.md`. State of the work and what is unverified: `docs/handoff.md`. Decisions of the user: `memory.md`. Words to use on the screen and in documents: `docs/terms.md`. Shelved ideas, and what is agreed next: `docs/shelf.md`
 - **Fast build to try something: `cargo run --profile quick -p memories-app`.** Optimized, and again after an edit in seconds. Building never runs tests. Use `--release` only to measure speed or to publish
 - **Alpha, beta, release: `docs/releasing.md`.** Every push is built as an alpha. A push to `beta/...` publishes a pre-release: do that without asking when something is worth trying. Only the user merges a pull request from `beta/...` into `main` or pushes there, which publishes the release; tests have to pass for that, and for nothing else
 - Build and run checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `packaging/test.sh` (all tests side by side, under a minute; `packaging/test.sh viewer engine` only these)
@@ -20,6 +20,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 - **Treat photo files as untrusted input.** Malformed files return errors; they must not panic or allocate without limits.
 - **Touch and mouse with keyboard are equal.** No action may need hovering or a right click; a long press does the same as a right click. Tappable areas are at least 48 logical pixels.
 - **No bundled images or fonts** except the app icon. Icons are vector shapes in code.
+- **Pages, cards and side panels use `crates/ui/src/frame.rs`** for title, close button, spacing and fading, and `Viewer::usual_key` for Tab, Enter, Escape and F11. Do not draw your own.
 - **All logging goes through `memories_log`**, never `println!` or `eprintln!`. Never log coordinates or search words.
 - **No coordinate of a photo may leave the computer.** Names of places come from the table in `crates/places`.
 - New third-party dependencies need a reason in the PR description. Do not add UI toolkits.

@@ -5,20 +5,13 @@ use memories_engine::Camera;
 
 use crate::appear::Fade;
 use crate::counted::counted;
-use crate::icons::Icon;
-use crate::shape::Effect;
-use crate::widgets::{Id, Widgets, TARGET};
+use crate::frame::{card_height, fades, Card, Fades, GAP, OPENING};
+use crate::widgets::{Id, Widgets};
 use crate::Rect;
 
 /// Logical pixels.
 const WIDTH: f32 = 460.0;
-const PADDING: f32 = 16.0;
-const GAP: f32 = 8.0;
 const ROW: f32 = 60.0;
-/// Seconds to appear.
-const OPENING: f64 = 0.2;
-/// How dark it gets behind it.
-const VEIL: f32 = 0.35;
 /// More devices than this are not connected to one computer.
 const MOST_DEVICES: usize = 6;
 
@@ -48,6 +41,8 @@ pub struct Importing {
     fade: Fade,
 }
 
+fades!(Importing);
+
 impl Importing {
     pub fn new() -> Self {
         Self {
@@ -60,62 +55,28 @@ impl Importing {
         self.devices = Some(devices.to_vec());
     }
 
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
     pub fn update(&mut self, seconds: f64) -> bool {
         self.fade.update(seconds)
     }
 
     pub fn draw(&mut self, ui: &mut Widgets, window: Rect, inside: Rect) -> Option<Source> {
-        let visible = self.fade.shown();
-        ui.inert = !self.fade.is_open();
-        ui.veil(window, VEIL * visible);
+        Card::veil(ui, &self.fade, window);
         let mut devices = self.devices.clone().unwrap_or_default();
         devices.truncate(MOST_DEVICES);
         // Three ways, the heading of the devices, a line for each or one that says there
         // is none, and the one to look again.
         let rows = 3 + devices.len().max(1) + 1;
         let whole = ui.scale;
-        let height = 2.0 * PADDING + TARGET + 24.0 + rows as f32 * (ROW + GAP);
+        let height = card_height(24.0 + rows as f32 * (ROW + GAP) - GAP);
         // All of it has to be there, so it gets smaller in a tiny window.
-        ui.scale *= (inside.h / (height * ui.scale)).min(1.0);
-        let s = ui.scale;
-        let (gap, row, padding) = (GAP * s, ROW * s, PADDING * s);
-        let (width, height) = ((WIDTH * s).min(inside.w), height * s);
-        let area = Rect::new(
-            inside.x + (inside.w - width) / 2.0,
-            inside.y + ((inside.h - height) * 0.3).max(0.0),
-            width,
-            height,
-        );
-        ui.shapes.effect(Effect {
-            origin: [area.x + width / 2.0, area.y],
-            scale: 0.9 + 0.1 * visible,
-            opacity: visible,
-            turn: 0.0,
-        });
-        let color = ui.theme.surface;
-        ui.shapes.rounded(area, 16.0 * s, color);
-        ui.surface(area, 16.0);
-        let (left, inner) = (area.x + padding, width - 2.0 * padding);
-        let mut y = area.y + padding;
-        let title = TARGET * s;
-        ui.label("Import", left, y + title / 2.0, inner - title, 16.0, 1.0);
-        let close = Rect::new(area.x + width - padding / 2.0 - title, y, title, title);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
+        ui.scale = whole.min(inside.h / height);
+        let card = Card::begin(ui, &self.fade, CLOSE, inside, [WIDTH, height], "Import");
+        if card.closed {
             self.close();
         }
-        y += title + gap;
+        let s = ui.scale;
+        let (gap, row) = (GAP * s, ROW * s);
+        let (left, inner, mut y) = (card.left, card.width, card.y);
 
         let mut pressed = None;
         let choice = |ui: &mut Widgets, y: &mut f32, id, label: &str, note: &str| {
@@ -173,9 +134,7 @@ impl Importing {
         if choice(ui, &mut y, AGAIN, "Look again", note) {
             pressed = Some(Source::LookAgain);
         }
-        ui.shapes.effect(Effect::NONE);
-        ui.scale = whole;
-        ui.inert = false;
+        Card::end(ui, whole);
         pressed
     }
 }

@@ -19,10 +19,7 @@ impl Viewer {
         if show.is_empty() {
             return self.show_message("There are no photos to show".into());
         }
-        self.close_panels();
-        self.close_menu();
-        self.close_picker();
-        self.interaction.focus = None;
+        self.make_room();
         self.show = Some(show);
     }
 
@@ -106,17 +103,14 @@ impl Viewer {
         if key == Key::Menu {
             return self.open_menu_of_slide([self.size[0] / 2.0, self.size[1] / 2.0]);
         }
+        // Escape ends it at once.
+        let usual = key != Key::Escape && self.usual_key(key);
         let Some(show) = &mut self.show else { return };
         show.stir();
         match key {
-            Key::Tab(backwards) => self.interaction.move_focus(backwards),
-            Key::Enter | Key::Space if self.interaction.focus.is_some() => {
-                self.interaction.clicked = self.interaction.focus;
-                self.interaction.pointer = None;
-            }
+            _ if usual => {}
             Key::Space => show.paused = !show.paused,
             Key::Left | Key::Right => show.step(key == Key::Right),
-            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
             _ => self.end_show(),
         }
     }
@@ -270,10 +264,7 @@ impl Viewer {
         if self.scene.is_video(index) || whole.0 == 0 || whole.1 == 0 {
             return self.show_message("Only photos can be changed here".into());
         }
-        self.close_panels();
-        self.close_menu();
-        self.close_picker();
-        self.interaction.focus = None;
+        self.make_room();
         self.editor = Some(Editor::new(photo, whole, edit));
         // Sharp enough for the window, and a little closer.
         let px = self.size[0].max(self.size[1]) as u32 * 5 / 4;
@@ -355,28 +346,23 @@ impl Viewer {
         let focus = self.interaction.focus;
         if editor.only_original {
             match key {
-                Key::Tab(backwards) => self.interaction.move_focus(backwards),
-                Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
-                Key::Enter | Key::Space if focus.is_some() => {
-                    self.interaction.clicked = focus;
-                    self.interaction.pointer = None;
-                }
                 Key::Escape | Key::Original => self.end_editing(shared, Verdict::Cancel),
-                _ => {}
+                _ => {
+                    self.usual_key(key);
+                }
             }
             return;
         }
+        if self.usual_key(key) {
+            return;
+        }
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
         match key {
-            Key::Tab(backwards) => self.interaction.move_focus(backwards),
-            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
             Key::Left | Key::Right if self.interaction.is_slider(focus) => {
                 self.interaction.nudge += if key == Key::Left { -1 } else { 1 };
             }
-            Key::Enter | Key::Space if focus.is_some() => {
-                self.interaction.clicked = focus;
-                self.interaction.pointer = None;
-            }
-            Key::Escape if focus.is_some() => self.interaction.focus = None,
             Key::Escape => self.end_editing(shared, Verdict::Cancel),
             Key::Enter => {
                 let verdict = Verdict::Done(editor.edit);
@@ -408,7 +394,7 @@ impl Viewer {
     pub(super) fn arrivals_wish(&mut self, shared: &mut Shared, wish: arrivals::Wish) {
         use arrivals::Wish;
         match wish {
-            Wish::Close => self.arrivals.drawer.open = false,
+            Wish::Close => self.arrivals.side.drawer.open = false,
             Wish::Other(later) => self.arrivals.turn(&self.scene.snapshot, later),
             Wish::Show(title, photos) => {
                 let view = View {
@@ -556,23 +542,13 @@ impl Viewer {
 
     /// Keys while duplicates are reviewed. The photos behind cannot be reached.
     pub(super) fn review_key(&mut self, shared: &mut Shared, key: Key) {
+        if self.usual_key(key) {
+            return;
+        }
         let Some(own) = &self.review else { return };
         let act = match key {
-            Key::Tab(backwards) => return self.interaction.move_focus(backwards),
-            Key::Fullscreen => return self.actions.push(Action::ToggleFullscreen),
-            Key::Escape if self.interaction.focus.is_some() => {
-                self.interaction.focus = None;
-                return;
-            }
             Key::Escape => review::Act::Close,
-            Key::Enter | Key::Space => match self.interaction.focus {
-                Some(id) => {
-                    self.interaction.clicked = Some(id);
-                    self.interaction.pointer = None;
-                    return;
-                }
-                None => own.usual(),
-            },
+            Key::Enter | Key::Space => own.usual(),
             Key::Left | Key::Right => review::Act::Turn(key == Key::Right),
             Key::Up | Key::Down => review::Act::Page(key == Key::Down),
             Key::Digit(n @ 1..) => review::Act::Toggle(n as usize - 1),
@@ -582,12 +558,21 @@ impl Viewer {
         self.review_act(shared, act);
     }
 
+    /// Before a page, or anything else that covers the window.
+    pub(super) fn make_room(&mut self) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+    }
+
     pub(super) fn close_panels(&mut self) {
-        (self.panel.drawer.open, self.help.drawer.open) = (false, false);
-        self.arrivals.drawer.open = false;
+        (self.panel.side.drawer.open, self.help.side.drawer.open) = (false, false);
+        self.arrivals.side.drawer.open = false;
     }
 
     pub(super) fn over_panel(&self, at: Point) -> bool {
-        self.panel.drawer.is_visible() && self.panel.rect(self.size, self.scale).contains(at)
+        self.panel.side.drawer.is_visible()
+            && self.panel.side.rect(self.size, self.scale).contains(at)
     }
 }

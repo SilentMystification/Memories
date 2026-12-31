@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::camera::Strip;
-use memories_engine::Shape;
+use memories_engine::{Calendar, Period, Shape};
 
 /// Logical pixels from one photo to the next, until the user wants another size.
 pub(super) const USUAL: f32 = 120.0;
@@ -22,17 +22,38 @@ const NOTCH: f32 = 110.0;
 
 /// Possible numbers of photos in a row. Always odd: from far away only every second photo is
 /// drawn, and these are not to be below each other.
-fn counts() -> impl Iterator<Item = u32> {
-    std::iter::successors(Some(3u32), |last| Some((last * 5 / 4 + 1) | 1))
+///
+/// In a calendar with several cells beside each other, each has the same number.
+fn counts(across: u32) -> impl Iterator<Item = u32> {
+    let first = if across > 1 { 1 } else { 3u32 };
+    let all = std::iter::successors(Some(first), move |last| match across {
+        0 | 1 => Some((last * 5 / 4 + 1) | 1),
+        _ => Some(last * 5 / 4 + 1),
+    });
+    all.map(move |count| count * across.max(1))
 }
 
 /// How many photos of about this size are in a row, and at least two.
-fn count_for(width: f32, cell: f32) -> u32 {
+fn count_for(width: f32, cell: f32, across: u32) -> u32 {
     let wanted = (width / cell.max(0.1)).max(1.0);
     let far = |count: &u32| (*count as f32 / wanted).ln().abs();
-    let near = counts().take_while(|count| *count as f32 <= wanted * 2.0 + 3.0);
+    let most = wanted * 2.0 + 3.0 * across.max(1) as f32;
+    let near = counts(across).take_while(|count| *count as f32 <= most);
     near.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(3)
 }
+
+/// The usual size in a calendar. A page is to be seen as a whole, if not too much is on it.
+fn usual(period: Option<Period>) -> f32 {
+    match period {
+        None | Some(Period::Day) => USUAL,
+        Some(Period::Year) => 24.0,
+        Some(Period::Month) => 28.0,
+        Some(Period::Week) => 44.0,
+    }
+}
+
+/// Logical pixels: narrower cells have no room for the names of the groups in them.
+const NAMED: f32 = 90.0;
 
 /// A photo that stays at a place in the window while all others move.
 pub(super) type Pivot = ((PhotoId, Option<u64>), Point);
@@ -44,6 +65,8 @@ pub(super) struct GridView {
     pub cell: f32,
     /// What the engine was asked for last.
     asked: Option<Shape>,
+    /// What `cell` is about: each view of the calendar begins with its usual size.
+    period: Option<Period>,
     pub pivot: Option<Pivot>,
     /// Where fingers were last that changed the size.
     at: Point,
@@ -61,7 +84,7 @@ impl Viewer {
 
     fn cell(&self) -> f32 {
         match self.grid.cell {
-            0.0 => USUAL,
+            0.0 => usual(self.grid.period),
             cell => cell,
         }
     }
@@ -69,18 +92,42 @@ impl Viewer {
     /// Asks the engine for as many photos in a row as fit, if that has changed.
     pub(super) fn shape_grid(&mut self, shared: &Shared) {
         let width = self.size[0] / self.scale;
-        let columns = count_for(width, self.cell());
-        let name = (width / columns as f32 * NAME).clamp(NAMES[0], NAMES[1]) / width;
+        let period = shared.preferences.calendar;
+        if self.grid.period != period {
+            (self.grid.period, self.grid.cell) = (period, 0.0);
+        }
+        let across = self.across();
+        let calendar = period.map(|period| Calendar {
+            period,
+            across,
+            names: width / across as f32 >= NAMED,
+        });
+        let columns = count_for(width, self.cell(), across);
+        // Dates are read however small photos are.
+        let least = if period.is_some() { 60.0 } else { 0.0 };
+        let name = ((width / columns as f32).max(least) * NAME).clamp(NAMES[0], NAMES[1]) / width;
         let name = name as f64;
         // Not with each pixel while the size of the window changes.
         let same = |asked: Shape| {
-            asked.columns == columns && (0.8..1.25).contains(&(asked.name / name.max(1e-9)))
+            asked.columns == columns
+                && asked.calendar == calendar
+                && (0.8..1.25).contains(&(asked.name / name.max(1e-9)))
         };
         if !self.grid.asked.is_some_and(same) {
-            let shape = Shape { columns, name };
+            let shape = Shape {
+                columns,
+                name,
+                calendar,
+            };
             self.grid.asked = Some(shape);
             shared.engine.shape_grid(self.id, shape);
         }
+    }
+
+    /// Cells of the calendar beside each other, or 1 without any.
+    fn across(&self) -> u32 {
+        let high = self.size[1] > self.size[0];
+        self.grid.period.map_or(1, |period| period.across(high))
     }
 
     /// What the camera has to know about the grid, if there is one.
@@ -100,7 +147,7 @@ impl Viewer {
     /// Keeps the grid as wide as the window: once fingers are gone, with the number of photos
     /// in a row that comes closest to what they want.
     pub(super) fn keep_grid(&mut self, shared: &Shared, moving: bool) {
-        if !shared.preferences.grid {
+        if !shared.preferences.in_rows() {
             self.grid.asked = None;
             return;
         }
@@ -116,8 +163,9 @@ impl Viewer {
         if !self.scrolls() || held || moving || self.camera.is_pinching() {
             return;
         }
-        // The new one is on its way.
-        if self.scene.layout.shape != self.grid.asked {
+        // The new one is on its way. Duplicates are never in a calendar.
+        let size = |shape: Shape| (shape.columns, shape.name.to_bits());
+        if self.scene.layout.shape.map(size) != self.grid.asked.map(size) {
             return;
         }
         let Some(whole) = self.camera.fit_strip() else {
@@ -136,7 +184,7 @@ impl Viewer {
             let index = nearest_photo(&self.scene, &self.motion, place);
             return self.open_photo(index);
         }
-        let wanted = self.allowed(count_for(width, cell));
+        let wanted = self.allowed(count_for(width, cell, self.across()));
         if wanted == columns {
             return self.camera.fill_strip(at);
         }
@@ -151,13 +199,15 @@ impl Viewer {
     fn fewest(&self) -> u32 {
         let [w, h] = self.size;
         let shown = |count: &u32| w / *count as f32 <= 0.8 * h;
-        counts().take(20).find(shown).unwrap_or(3)
+        let mut all = counts(self.across()).take(20);
+        all.find(shown).unwrap_or(3)
     }
 
     /// Not smaller than can be seen.
     fn allowed(&self, wanted: u32) -> u32 {
         let width = self.size[0] / self.scale;
-        let most = counts().take_while(|count| width / *count as f32 >= SMALLEST);
+        let most = counts(self.across());
+        let most = most.take_while(|count| width / *count as f32 >= SMALLEST);
         let most = most.last().unwrap_or(3).max(self.fewest());
         wanted.clamp(self.fewest(), most)
     }
@@ -182,10 +232,11 @@ impl Viewer {
     /// one is an open photo.
     pub(super) fn step_grid(&mut self, shared: &Shared, at: Point, closer: bool) {
         let width = self.size[0] / self.scale;
-        let now = count_for(width, self.cell());
+        let across = self.across();
+        let now = count_for(width, self.cell(), across);
         let next = match closer {
-            true => counts().take_while(|count| *count < now).last(),
-            false => counts().find(|count| *count > now),
+            true => counts(across).take_while(|count| *count < now).last(),
+            false => counts(across).find(|count| *count > now),
         };
         let next = next.filter(|next| *next >= self.fewest());
         match next {
@@ -257,15 +308,18 @@ mod tests {
 
     #[test]
     fn rows_have_about_as_many_photos_as_fit() {
-        let first: Vec<u32> = counts().take(8).collect();
+        let first: Vec<u32> = counts(1).take(8).collect();
         assert_eq!(first, [3, 5, 7, 9, 13, 17, 23, 29]);
         // A phone, and a wide window.
-        assert_eq!(count_for(390.0, USUAL), 3);
-        assert_eq!(count_for(1920.0, USUAL), 17);
+        assert_eq!(count_for(390.0, USUAL, 1), 3);
+        assert_eq!(count_for(1920.0, USUAL, 1), 17);
         // Asking for exactly the size that there is changes nothing.
-        for count in counts().take(20) {
-            assert_eq!(count_for(1000.0, 1000.0 / count as f32), count);
+        for across in [1, 3, 7] {
+            for count in counts(across).take(20) {
+                assert_eq!(count % across, 0);
+                assert_eq!(count_for(1000.0, 1000.0 / count as f32, across), count);
+            }
         }
-        assert!(count_for(1000.0, 0.0) > 1000);
+        assert!(count_for(1000.0, 0.0, 1) > 1000);
     }
 }

@@ -2,6 +2,7 @@
 //! different between them as a negative. Nothing happens to any file.
 
 use crate::appear::Fade;
+use crate::frame::{fades, Fades, Page, Pictures, GAP, NARROWEST, OPENING, PADDING};
 use crate::overlay::bytes;
 use crate::photos::Place;
 use crate::renderer::{original_texture, PhotoQuad, Renderer, Shrinker, BARE};
@@ -9,14 +10,10 @@ use crate::review::date;
 use crate::theme::alpha;
 use crate::video::write;
 use crate::widgets::{Id, Widgets, TARGET};
-use crate::{icons::Icon, Rect};
+use crate::Rect;
 use memories_engine::{Compared, PhotoId, Scene, NO_DATE};
 use memories_gpu::{wgpu, Gpu};
 use std::sync::Arc;
-
-/// Seconds to appear, and then for the pictures.
-const OPENING: f64 = 0.2;
-const PICTURES: f64 = 0.15;
 
 const CLOSE: Id = crate::widgets::Id(1440);
 const BACK: Id = crate::widgets::Id(1441);
@@ -25,8 +22,6 @@ const SAME: Id = crate::widgets::Id(1443);
 const DIFFERENT: Id = crate::widgets::Id(1444);
 
 /// Logical pixels.
-const PADDING: f32 = 12.0;
-const GAP: f32 = 8.0;
 /// Of the text below a picture.
 const TEXT: f32 = 58.0;
 const WIDEST: f32 = 460.0;
@@ -67,7 +62,7 @@ pub struct Resolving {
     /// Where the photos belong.
     pub places: Vec<Place>,
     fade: Fade,
-    pictures: f32,
+    pictures: Pictures,
 }
 
 /// How many pairs the user could decide about.
@@ -91,6 +86,8 @@ fn questions(scene: &Scene) -> impl Iterator<Item = Question> + '_ {
     })
 }
 
+fades!(Resolving);
+
 impl Resolving {
     pub fn new(scene: &Scene) -> Self {
         let mut questions: Vec<Question> = questions(scene).collect();
@@ -104,42 +101,18 @@ impl Resolving {
             place: Rect::new(0.0, 0.0, 0.0, 0.0),
             places: Vec::new(),
             fade: Fade::new(OPENING),
-            pictures: 0.0,
+            pictures: Pictures::default(),
         }
     }
 
-    pub fn close(&mut self) {
-        self.fade.close();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.fade.is_open()
-    }
-
-    pub fn is_gone(&self) -> bool {
-        self.fade.is_gone()
-    }
-
-    /// Nothing behind it can be seen.
-    pub fn covers(&self) -> bool {
-        self.fade.is_open() && self.fade.shown() == 1.0
-    }
-
-    pub fn shown(&self) -> f32 {
-        self.fade.shown()
-    }
-
     pub fn pictures(&self) -> f32 {
-        self.pictures
+        self.pictures.shown()
     }
 
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
         let moving = self.fade.update(seconds);
-        let goal = self.covers() as u32 as f32;
-        let step = (seconds / PICTURES) as f32;
-        self.pictures = (self.pictures + step).min(goal);
-        moving || self.pictures != goal
+        self.pictures.update(self.covers(), seconds) || moving
     }
 
     /// The two photos that the engine should compare now, once for each time they come.
@@ -199,7 +172,7 @@ impl Resolving {
             size: [w * scale, h * scale],
             uv: [0.0, 0.0, 1.0, 1.0],
             bounds: [0.0, 0.0, 1.0, 1.0],
-            alpha: self.pictures,
+            alpha: self.pictures.shown(),
             turn: BARE | 1,
             ..Default::default()
         })
@@ -228,43 +201,23 @@ impl Resolving {
         inside: Rect,
     ) -> Option<Act> {
         self.places.clear();
-        ui.surface(window, 0.0);
-        ui.steady = true;
-        let window_scale = ui.scale;
-        // Everything has to be there, so all of it is smaller in a tiny window.
         let tall = inside.h > inside.w * 1.2;
         let rows = if tall { 2.0 } else { 1.0 };
         let least = 2.0 * PADDING + 2.0 * (TARGET + GAP) + rows * (TEXT + 60.0);
-        ui.scale = ui.scale.min(inside.h / least).min(inside.w / 320.0);
+        let mut page = Page::begin(ui, CLOSE, window, inside, [NARROWEST, least]);
+        let mut act = page.closed.then_some(Act::Close);
+        let count = self.questions.len();
+        let possible = [self.at > 0, self.at < count];
+        let turn = page.arrows(ui, [BACK, NEXT], possible);
+        act = turn.map(Act::Turn).or(act);
+        let (title, note) = self.heading();
+        page.title(ui, &title, &note);
+
         let s = ui.scale;
         let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
-        let (left, right) = (inside.x + padding, inside.x + inside.w - padding);
-        let top = inside.y + padding;
-        let mut act = None;
-
-        let close = Rect::new(right - target, top, target, target);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
-            act = Some(Act::Close);
-        }
-        let count = self.questions.len();
-        let mut x = left;
-        for (id, label, next) in [(BACK, "←", false), (NEXT, "→", true)] {
-            let possible = if next { self.at < count } else { self.at > 0 };
-            if possible {
-                let rect = Rect::new(x, top, target, target);
-                if ui.button(id, rect, None, label, false) {
-                    act = Some(Act::Turn(next));
-                }
-            }
-            // They stay where they are, or one would press the wrong one.
-            x += target + gap;
-        }
-        let (title, note) = self.heading();
-        let middle = top + target / 2.0;
-        ui.two_lines(x + 4.0 * s, middle, close.x - x - 2.0 * gap, &title, &note);
-
+        let (left, right) = (page.left, page.right);
         let bottom = inside.y + inside.h - padding;
-        let area = Rect::new(left, top + target + gap, right - left, 0.0);
+        let area = Rect::new(left, page.y, right - left, 0.0);
         if let Some(question) = self.questions.get(self.at) {
             let answer = question.answer;
             let width = ((area.w - gap) / 2.0).min(WIDEST * s);
@@ -295,8 +248,7 @@ impl Resolving {
                 y += 22.0 * s;
             }
         }
-        ui.steady = false;
-        ui.scale = window_scale;
+        page.end(ui);
         act
     }
 
