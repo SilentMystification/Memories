@@ -135,6 +135,7 @@ pub enum Choice {
     CorrectGroupTime(u32),
     /// Asks whether the dates go into the files.
     WriteTime(usize),
+    WriteBeside(usize),
     ExportPhoto(usize, ExportFormat),
     /// Shows its file in the file browser of the system.
     GoToFile(usize),
@@ -265,6 +266,7 @@ pub const CORRECT_LENS: Id = crate::widgets::Id(1723);
 pub const FIND_ORIGINAL: Id = crate::widgets::Id(1728);
 pub const GROUP_TIME: Id = crate::widgets::Id(1793);
 pub const WRITE_TIME: Id = crate::widgets::Id(1792);
+pub const WRITE_BESIDE: Id = crate::widgets::Id(4348);
 /// Turn left and right, flip sideways and over.
 pub const TURNS: Id = crate::widgets::Id(1714);
 const GROUP_CLOCK: Id = crate::widgets::Id(1701);
@@ -609,6 +611,11 @@ impl Menu {
                     "Write the time into files…",
                     Choice::WriteTime(index),
                 );
+            }
+            // For one photo, the menu is long enough. All of them are in the settings.
+            if many > 1 && CAN_EXPORT {
+                let label = "Export to .xmp files…";
+                add(WRITE_BESIDE, label, Choice::WriteBeside(index));
             }
             if !video && index < scene.layout.photos.len() {
                 let chosen = || {

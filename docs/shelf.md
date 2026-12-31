@@ -34,7 +34,7 @@ The user agreed to leave these for a session on a real computer or phone.
 
 The user agreed to these on 2026-12-31. They are not shelved.
 
-1. **Export to `.xmp`**: stars, labels, tags, groups and people for other programs. Ask first, as for each write into the user's files. A photo that has an `.xmp` file already is skipped; afterwards the program asks what to do with those (user, 2026-12-31: "skip and then later ask the user what to do").
+1. ~~**Export to `.xmp`**~~: done on 2026-12-31.
 2. **Backup check**: compare the library with a second disk, say which photos exist only once, and copy only those.
 3. **More file types**: TIFF, WebP, GIF and AVIF. Say how many files a scan ignored.
 4. **Live Photos**: join an iPhone photo and its short video into one.

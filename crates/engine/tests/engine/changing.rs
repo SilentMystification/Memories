@@ -386,3 +386,39 @@ fn a_date_is_written_into_a_jpeg_and_beside_nothing_that_is_there() {
         ui.old_dates == [0, 0] && fs::read(&path).unwrap() == before
     });
 }
+
+#[test]
+fn what_was_said_is_written_beside_the_photos() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("a.jpg"), 1, 1);
+    write_photo(&photos.join("b.jpg"), 2, 2);
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(2);
+    let ids: Vec<_> = (0..2).map(|i| ui.scene.photo_id(i)).collect();
+    ui.engine.assign(vec![ids[0]], "Group", "Tokyo");
+    ui.engine.assign(vec![ids[0]], "Person", "Ann");
+    ui.engine.assign(vec![ids[0]], "Rating", "★★★★");
+    ui.until("said", |ui| {
+        ui.scene.values(0).len() + ui.scene.values(1).len() == 3
+    });
+    ui.engine.write_side_files(None, false);
+    ui.until("written", |ui| !ui.side_files.is_empty());
+    let done = ui.side_files.remove(0);
+    assert_eq!((done.made, done.failed, done.others.len()), (1, 0, 0));
+    let files = fs::read_dir(&photos).unwrap().map(|f| f.unwrap().path());
+    let mut beside = files.filter(|path| path.extension().is_some_and(|end| end == "xmp"));
+    let text = fs::read_to_string(beside.next().unwrap()).unwrap();
+    assert!(beside.next().is_none());
+    for part in [
+        "<xmp:Rating>4<",
+        "<rdf:li>Tokyo<",
+        "<rdf:li>Group|Tokyo<",
+        "<rdf:li>Person|Ann<",
+        "<Iptc4xmpExt:PersonInImage>",
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    assert!(!text.to_lowercase().contains("gps"));
+}

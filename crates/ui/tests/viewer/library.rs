@@ -445,3 +445,53 @@ fn settings_are_found_by_typing() {
     test.rest();
     assert!(!test.there(FIELD) && !test.viewer.wants_text());
 }
+
+#[test]
+fn what_was_said_is_exported_and_files_of_others_are_asked_about_later() {
+    const EXPORT: u64 = 4346;
+    const UNDO: u64 = 4347;
+    const YES: u64 = 3011;
+    let Some(mut test) = Test::with_files_and_pixels() else {
+        return;
+    };
+    const THEIRS: &str =
+        "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"></rdf:RDF>";
+    let files = std::fs::read_dir(&test.photos).unwrap();
+    let files: Vec<_> = files
+        .map(|file| file.unwrap().path().with_extension("xmp"))
+        .collect();
+    for file in &files {
+        std::fs::write(file, THEIRS).unwrap();
+    }
+    let changed = || {
+        let texts = files.iter().map(std::fs::read_to_string);
+        texts
+            .filter(|text| text.as_ref().unwrap() != THEIRS)
+            .count()
+    };
+    let photo = test.viewer.scene().photo_id(0);
+    test.shared.assign(vec![photo], "Rating", "★★★");
+    test.until("stars", |t| !t.viewer.scene().marks.is_empty());
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    test.tap_control(Touch, EXPORT);
+    test.rest();
+    test.picture("export-question");
+    test.tap_control(Touch, YES);
+    test.until("the answer", |t| t.titles().contains(&".xmp files written"));
+    test.rest();
+    test.picture("export-others");
+    // The file of another program stays until the user agrees.
+    assert_eq!(changed(), 0);
+    test.tap_control(Touch, YES);
+    test.until("added", |t| t.shared.side_files == 1);
+    assert_eq!(changed(), 1);
+    test.quiet();
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    test.tap_control(Touch, UNDO);
+    test.rest();
+    test.tap_control(Touch, YES);
+    test.until("undone", |t| t.shared.side_files == 0);
+    assert_eq!(changed(), 0);
+}

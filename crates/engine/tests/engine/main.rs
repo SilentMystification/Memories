@@ -130,6 +130,7 @@ struct Ui {
     look_model: Vec<memories_engine::FaceModelNews>,
     examples: Vec<std::sync::Arc<Vec<memories_engine::Example>>>,
     old_dates: [usize; 2],
+    side_files: Vec<memories_engine::SideFiles>,
     /// The last question whether everything is done, and the last answer.
     asked: u64,
     done: u64,
@@ -195,6 +196,7 @@ impl Ui {
             backups: Vec::new(),
             on_this_day: Vec::new(),
             old_dates: [0; 2],
+            side_files: Vec::new(),
             asked: 0,
             done: 0,
         }
@@ -237,6 +239,8 @@ impl Ui {
                     Event::Examples(found) => self.examples.push(found),
                     Event::MergesRefused(why) => self.problems.push(why),
                     Event::Update(_) => {}
+                    Event::SideFiles(done) => self.side_files.push(done),
+                    Event::SideFilesKept(_) => {}
                     Event::OldDates { jpeg, beside } => self.old_dates = [jpeg, beside],
                     Event::FaceModel(news) => self.face_model.push(news),
                     Event::TextModel(news) => self.text_model.push(news),

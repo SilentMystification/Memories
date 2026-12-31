@@ -69,6 +69,9 @@ pub enum Change {
     ForgetFaces,
     /// Asks whether the old dates go back into the files.
     RestoreDates,
+    /// Asks whether `.xmp` files are written for all photos.
+    WriteSideFiles,
+    UndoSideFiles,
     ForgetTexts,
     /// Download the model that sees what photos show, or stop that.
     LookModel,
@@ -238,6 +241,8 @@ const TRACKS: Id = crate::widgets::Id(4350);
 const PEOPLE: Id = crate::widgets::Id(1768);
 const LIMIT: Id = crate::widgets::Id(4340);
 const OLD_DATES: Id = crate::widgets::Id(4345);
+const SIDE_FILES: Id = crate::widgets::Id(4346);
+const UNDO_SIDE_FILES: Id = crate::widgets::Id(4347);
 const FACE_MODEL: Id = crate::widgets::Id(1769);
 const FORGET_FACES: Id = crate::widgets::Id(1662);
 /// One for each of [`FACE_MODELS`].
@@ -310,6 +315,8 @@ pub struct Shown<'a> {
     pub history: &'a [Option<String>; 2],
     /// JPEG files and `.xmp` files with old dates that can be put back.
     pub old_dates: [usize; 2],
+    /// `.xmp` files that the program wrote for other programs.
+    pub side_files: usize,
     pub gpu: &'a str,
     /// Empty until they are known.
     pub cards: &'a [Card],
@@ -1405,6 +1412,18 @@ impl Panel {
                         change = Some(Change::Lightroom);
                     }
                     y += target + gap;
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(SIDE_FILES, rect, None, "Export to .xmp files…", false) {
+                        change = Some(Change::WriteSideFiles);
+                    }
+                    y += target + gap;
+                    if shared.side_files > 0 {
+                        let rect = Rect::new(left, y, width, target);
+                        if ui.button(UNDO_SIDE_FILES, rect, None, "Undo .xmp files…", false) {
+                            change = Some(Change::UndoSideFiles);
+                        }
+                        y += target + gap;
+                    }
                 }
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
                     let places = preferences.slides.places.len();

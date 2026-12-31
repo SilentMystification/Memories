@@ -154,6 +154,10 @@ impl Viewer {
                 shared.engine.find_original(self.scene.photo_id(index));
             }
             Choice::WriteTime(index) => self.ask_to_write(shared, index),
+            Choice::WriteBeside(index) => {
+                let photos = self.acted_on(index);
+                self.ask_to_write_beside(shared, Some(photos));
+            }
             Choice::CorrectGroupTime(index) => {
                 let photos = self.scene.photos_in(index);
                 let known = &self.scene.snapshot.photos;

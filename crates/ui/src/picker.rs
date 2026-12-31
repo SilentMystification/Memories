@@ -226,6 +226,9 @@ pub enum Answer {
     /// The user has confirmed that their files are written.
     WriteTimes(Vec<PhotoId>),
     RestoreTimes,
+    /// The same for `.xmp` files of these photos, or all. `true` also adds to those of others.
+    WriteSideFiles(Option<Vec<PhotoId>>, bool),
+    UndoSideFiles,
     Note(Vec<PhotoId>, String),
     /// Puts a group into the one with this name, or takes it out.
     Nest(u32, Option<String>),

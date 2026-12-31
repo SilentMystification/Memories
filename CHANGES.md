@@ -9,9 +9,12 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-You can now see your photos in a calendar, by year, month, week or day.
+You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- Export stars, colors, tags, groups and people to `.xmp` files for other programs. Use the settings or the photo menu.
+- If another program made an `.xmp` file, the export does not change it. The program asks you what to do later.
+- You can undo the export in the settings.
 - The bar with the months has the buttons Year, Month, Week and Day. They show your photos in a calendar.
 - Each date in the calendar keeps your grouping, for example by device or by location.
 - Click a month on the bar to go to it in the calendar.

@@ -1,10 +1,12 @@
 //! Finds photos and videos in a folder and reads their metadata. Opens files read-only.
 
+mod beside;
 mod caption;
 mod metadata;
 mod retime;
 mod scan;
 
+pub use beside::Said;
 pub use metadata::{read_metadata, Metadata};
 pub use retime::{dates, put_back, retimed, time_beside};
 pub use scan::{

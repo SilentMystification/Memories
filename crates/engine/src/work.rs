@@ -252,6 +252,9 @@ pub(crate) enum Work {
     /// Files and the date to write into each, which the user has confirmed.
     WriteTimes(Vec<(PathBuf, i64)>),
     RestoreTimes,
+    /// `true` if files of other programs are added to.
+    WriteSideFiles(Vec<(PhotoId, memories_ingest::Said)>, bool),
+    UndoSideFiles,
     /// Reads the first of these files that has pictures for both eyes.
     Stereo(Vec<PhotoId>),
     OpenVideo(PhotoId),
@@ -310,6 +313,8 @@ impl Work {
             Work::Plain(..) => "photo to change",
             Work::WriteTimes(_) => "write dates into files",
             Work::RestoreTimes => "put old dates back",
+            Work::WriteSideFiles(..) => "write .xmp files",
+            Work::UndoSideFiles => "undo .xmp files",
             Work::Stereo(_) => "3D",
             Work::OpenVideo(_) => "open a video",
             Work::Files(..) => "look for the files of photos",
@@ -1170,6 +1175,23 @@ impl Context {
                 self.done(Command::TimesWritten(done, files));
                 let [jpeg, beside] = crate::write_times::kept(&self.library);
                 self.event(Event::OldDates { jpeg, beside });
+            }
+            Work::WriteSideFiles(said, add) => {
+                let path = |(photo, said): &(PhotoId, memories_ingest::Said)| {
+                    let path = self.catalog.photo_path(*photo).ok()?;
+                    Some((*photo, path, said.clone()))
+                };
+                let photos: Vec<_> = said.iter().filter_map(path).collect();
+                let done = crate::side_files::write_all(&self.library, &photos, *add);
+                self.event(Event::SideFiles(done));
+                let kept = crate::side_files::kept(&self.library);
+                self.event(Event::SideFilesKept(kept));
+            }
+            Work::UndoSideFiles => {
+                let done = crate::side_files::undo(&self.library);
+                self.event(Event::Warning(done.text()));
+                let kept = crate::side_files::kept(&self.library);
+                self.event(Event::SideFilesKept(kept));
             }
             Work::RestoreTimes => {
                 let (done, files) = crate::write_times::restore(&self.library);

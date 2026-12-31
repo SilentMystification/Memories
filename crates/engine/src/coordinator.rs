@@ -263,6 +263,10 @@ pub(crate) enum Command {
     /// The user has confirmed it.
     RestoreTimes,
     TimesRestored(crate::TimesRestored, Vec<PathBuf>),
+    /// The user has confirmed it. `None` for all photos; `true` also adds to files of others.
+    WriteSideFiles(Option<Vec<PhotoId>>, bool),
+    /// The user has confirmed it.
+    UndoSideFiles,
     /// A thing and a keyword.
     Tag(Thing, String),
     Untag(Thing, u32),
@@ -785,6 +789,7 @@ pub(crate) fn run(
     events.send(Event::KeptNotices(notices.unwrap_or_default()));
     let [jpeg, beside] = crate::write_times::kept(&data_dir);
     events.send(Event::OldDates { jpeg, beside });
+    events.send(Event::SideFilesKept(crate::side_files::kept(&data_dir)));
     let habits = catalog.setting(HABITS).ok().flatten();
     let habits = Habits::read(&habits.unwrap_or_default());
     let snapshot = catalog.snapshot();

@@ -566,6 +566,13 @@ impl Coordinator {
                 // The changed files are read again.
                 self.rescan();
             }
+            Command::WriteSideFiles(photos, add) => {
+                let said = crate::side_files::said(&self.scene, photos.as_deref());
+                let _ = self.submit(Work::WriteSideFiles(said, add), Priority::Visible, 0);
+            }
+            Command::UndoSideFiles => {
+                let _ = self.submit(Work::UndoSideFiles, Priority::Visible, 0);
+            }
             Command::RestoreTimes => {
                 let _ = self.submit(Work::RestoreTimes, Priority::Visible, 0);
             }

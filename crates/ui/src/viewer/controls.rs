@@ -720,6 +720,7 @@ impl Viewer {
                 imports_none: self.scene.snapshot.imports.is_empty(),
                 history: &shared.history,
                 old_dates: shared.old_dates,
+                side_files: shared.side_files,
                 gpu: &shared.gpu.info.name,
                 cards: &shared.cards,
                 frame_modes: shared.frame_modes,
@@ -906,6 +907,7 @@ impl Viewer {
         if !silence.is_empty() {
             shared.silence(silence);
         }
+        self.ask_about_others_files(shared);
         if let Some((camera, answer)) = shared.notices.answered.take() {
             shared.answer_camera(camera, answer);
         }
@@ -1061,6 +1063,22 @@ impl Viewer {
                     ))
                     .text("Files that were changed since stay as they are.".to_owned())
                     .button("Put back", Answer::RestoreTimes);
+                self.ask(shared, ask);
+            }
+            Some(Change::WriteSideFiles) => {
+                self.panel.side.drawer.open = false;
+                self.ask_to_write_beside(shared, None);
+            }
+            Some(Change::UndoSideFiles) => {
+                self.panel.side.drawer.open = false;
+                let ask = Ask::new("Undo the .xmp files?", "Cancel")
+                    .text(format!(
+                        ".xmp files that Memories wrote: {}. New ones are deleted. Those of \
+                         other programs become what they were before",
+                        shared.side_files
+                    ))
+                    .text("Files that were changed since stay as they are")
+                    .button("Undo", Answer::UndoSideFiles);
                 self.ask(shared, ask);
             }
             Some(Change::Update) => self.go_on_with_update(shared),

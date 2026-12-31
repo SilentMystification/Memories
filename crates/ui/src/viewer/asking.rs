@@ -724,6 +724,8 @@ impl Viewer {
             Answer::Tell(photos, telling) => shared.engine.tell(photos, telling),
             Answer::WriteTimes(photos) => shared.engine.write_times(photos),
             Answer::RestoreTimes => shared.engine.restore_times(),
+            Answer::WriteSideFiles(photos, add) => shared.engine.write_side_files(photos, add),
+            Answer::UndoSideFiles => shared.engine.undo_side_files(),
             Answer::Note(photos, text) => shared.engine.note(photos, text),
             Answer::ResetClock(device) => shared.engine.reset_clock(device),
             Answer::Rename(value, name, merge) => {
@@ -1113,6 +1115,49 @@ impl Viewer {
                  beside it, if it has none."
             ))
             .button("Write", Answer::WriteTimes(photos));
+        self.ask(shared, ask);
+    }
+
+    /// For these photos, or all. Asked for each time, as for all files of the user.
+    pub(super) fn ask_to_write_beside(
+        &mut self,
+        shared: &mut Shared,
+        photos: Option<Vec<PhotoId>>,
+    ) {
+        let which = match &photos {
+            Some(photos) if photos.len() == 1 => "1 photo".to_owned(),
+            Some(photos) => format!("{} photos", photos.len()),
+            None => "all photos in the library".to_owned(),
+        };
+        let ask = Ask::new("Export to .xmp files?", "Cancel")
+            .text(format!(
+                "Memories writes stars, colors, flags, tags, groups and people of {which} into \
+                 small .xmp files beside them. Other programs can read these files."
+            ))
+            .text("The photos do not change. Locations are not written")
+            .text("If another program made an .xmp file for a photo, Memories asks you later")
+            .button("Export", Answer::WriteSideFiles(photos, false));
+        self.ask(shared, ask);
+    }
+
+    /// Once nothing else is asked: what to do with photos that were left out.
+    pub(super) fn ask_about_others_files(&mut self, shared: &mut Shared) {
+        if shared.others_files.is_empty() || !self.is_main() || self.has_popup() {
+            return;
+        }
+        let photos = std::mem::take(&mut shared.others_files);
+        let title = match photos.len() {
+            1 => "1 photo has an .xmp file already".to_owned(),
+            count => format!("{count} photos have an .xmp file already"),
+        };
+        let ask = Ask::new(&title, "Leave them")
+            .text("Another program made these files, so Memories did not change them")
+            .text(
+                "Memories can add what is missing in them, such as your tags and groups. All that \
+                 is in them now stays, also if it is different",
+            )
+            .text("It keeps a copy of each old file. You can undo this in the settings")
+            .button("Add to them", Answer::WriteSideFiles(Some(photos), true));
         self.ask(shared, ask);
     }
 

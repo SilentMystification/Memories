@@ -52,6 +52,10 @@ pub enum Absence {
 pub struct Shared {
     /// See [`memories_engine::Event::OldDates`].
     pub old_dates: [usize; 2],
+    /// `.xmp` files that the program wrote for other programs.
+    pub side_files: usize,
+    /// Photos with an `.xmp` file of another program, until the user was asked about them.
+    pub(crate) others_files: Vec<PhotoId>,
     pub(crate) gpu: Gpu,
     pub(crate) engine: Engine,
     pub(crate) renderer: Renderer,
@@ -233,6 +237,8 @@ impl Shared {
             begins_at: HashMap::new(),
             face_model: None,
             old_dates: [0; 2],
+            side_files: 0,
+            others_files: Vec::new(),
             text_model: None,
             look_model: None,
             people: Arc::default(),
@@ -921,6 +927,16 @@ impl Shared {
                 Event::KeptNotices(text) => self.notices.restore(&text),
                 Event::Critical(text) => self.notices.critical(&text),
                 Event::Warning(text) => self.notices.warning(&text),
+                Event::SideFiles(done) => {
+                    match done.failed {
+                        0 => self.notices.confirm_with(".xmp files written", done.text()),
+                        _ => self
+                            .notices
+                            .warning(&format!(".xmp files. {}", done.text())),
+                    }
+                    self.others_files = done.others;
+                }
+                Event::SideFilesKept(count) => self.side_files = count,
                 Event::OldDates { jpeg, beside } => self.old_dates = [jpeg, beside],
                 Event::Damaged(count) => self.notices.damaged(count),
                 Event::Scene(id, scene) => {

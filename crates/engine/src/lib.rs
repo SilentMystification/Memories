@@ -43,6 +43,7 @@ mod reading;
 mod review;
 mod scene;
 mod search;
+mod side_files;
 mod stats;
 mod stereo;
 mod things;
@@ -123,6 +124,7 @@ pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::import_label;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::Example;
+pub use side_files::{SideFiles, SideFilesUndone};
 pub use write_times::{TimesRestored, TimesWritten};
 
 /// Which of the searches to forget: those of this long, up to now.
@@ -600,6 +602,10 @@ pub enum Event {
         jpeg: usize,
         beside: usize,
     },
+    /// Answer to [`Engine::write_side_files`].
+    SideFiles(SideFiles),
+    /// How many `.xmp` files [`Engine::undo_side_files`] is about.
+    SideFilesKept(usize),
     /// Any other news, and the photos that it is about.
     About(Box<Event>, AboutPhotos),
     /// Answer to [`Engine::photos_of`].
@@ -1334,6 +1340,20 @@ impl Engine {
     /// confirmed it.
     pub fn restore_times(&self) {
         self.send(Command::RestoreTimes);
+    }
+
+    /// Writes what the user said about these photos, or about all, into `.xmp` files beside
+    /// them. **Only after the user has confirmed it.** Photos that have a file of another
+    /// program are left out, and are in the answer, [`Event::SideFiles`]. With `add`, their
+    /// files get what they do not say yet.
+    pub fn write_side_files(&self, photos: Option<Vec<PhotoId>>, add: bool) {
+        self.send(Command::WriteSideFiles(photos, add));
+    }
+
+    /// Removes the files that [`Self::write_side_files`] made, and gives those of other
+    /// programs back what they were. Only after the user has confirmed it.
+    pub fn undo_side_files(&self) {
+        self.send(Command::UndoSideFiles);
     }
 
     /// Asks for all of a photo, without what the user changed. Its longest side has about as

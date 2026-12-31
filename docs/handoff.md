@@ -423,7 +423,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - On Windows, watching keeps an imported folder open, so a USB drive may refuse to eject while the app runs.
 - GPU decoding of originals for viewing, and of progressive files.
 - Selecting any set of photos. A photo or a whole group can be opened in a window or added to a group.
-- Stars and groups are only in the catalog. They are not read from or written to XMP, so Lightroom does not see them, and removing a folder from the library forgets them.
+- Stars and groups are written to `.xmp` files only when the user exports them, and are never read from them. Removing a folder from the library forgets them. Lightroom reads `.xmp` files of RAW files only, not those beside a JPEG. The export was never tried with another program.
 - The memory slider. RAM and VRAM percentages are stored but not used; the UI has fixed cache sizes, so no slider is shown.
 - Wide-gamut screens: photos are converted to sRGB, so colors beyond it are clipped.
 - Color profiles based on lookup tables, and CMYK.
