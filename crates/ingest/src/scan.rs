@@ -17,12 +17,15 @@ const RAW: &[&str] = &[
     "x3f",
 ];
 
-const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "3gp", "3g2", "avi", "mts", "m2ts"];
+const VIDEOS: &[&str] = &[
+    "mp4", "m4v", "mov", "3gp", "3g2", "avi", "mts", "m2ts", "mkv", "webm", "wmv", "asf", "mpg",
+    "mpeg", "m2v", "vob", "mod", "tod", "flv", "ogv", "dv", "insv",
+];
 
 /// Other names of pictures and videos, which cannot be shown. The user is told about them.
 const UNKNOWN: &[&str] = &[
-    "mkv", "webm", "wmv", "asf", "mpg", "mpeg", "m2v", "vob", "mod", "tod", "flv", "ogv", "dv",
-    "insv",
+    "svg", "svgz", "pdf", "pcx", "xcf", "kra", "jxr", "wdp", "hdp", "pct", "pict", "sgi", "cap",
+    "rwz", "bay", "j6i", "k25", "rm", "rmvb", "divx", "mxf", "r3d", "braw", "f4v", "ogm",
 ];
 
 /// A photo file or video on disk, or a RAW file without one. Paths are relative to the folder, with `/`.
@@ -144,6 +147,10 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
             let extension = extension.to_ascii_lowercase();
             let is_raw = RAW.contains(&extension.as_str());
             let is_video = VIDEOS.contains(&extension.as_str());
+            // Camcorders number them. Others are music, or for programmers.
+            if extension == "mod" && !stem.bytes().rev().take(3).any(|b| b.is_ascii_digit()) {
+                continue;
+            }
             if !is_raw && !is_video && !PHOTOS.contains(&extension.as_str()) {
                 if UNKNOWN.contains(&extension.as_str()) {
                     *out.ignored.entry(extension.to_uppercase()).or_default() += 1;

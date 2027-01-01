@@ -1,12 +1,13 @@
 //! Videos: what their files say about them, one picture out of them, and playing them.
 //!
-//! The containers are read by our own code, on every system: MP4 and its relatives, AVI
-//! and MTS. Pictures are decoded by the operating system, later.
+//! The containers are read by our own code, on every system: MP4 and its relatives, AVI,
+//! MTS, Matroska, ASF, MPEG, DV, FLV and Ogg. Pictures are decoded by the operating system, later.
 //! Files are untrusted. All that is read of one is limited, whatever it says.
 
 pub mod ac3;
 #[cfg(target_os = "android")]
 mod android;
+mod asf;
 mod avi;
 mod card;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -16,7 +17,9 @@ mod h265;
 pub mod heif;
 #[cfg(any(windows, test))]
 mod jumps;
+mod mkv;
 mod mp4;
+mod mpeg;
 mod mts;
 #[cfg(any(target_os = "android", test))]
 mod pace;
@@ -28,6 +31,7 @@ mod sound;
 mod source;
 pub use sound::Wav;
 pub mod time;
+mod web;
 #[cfg(windows)]
 mod windows;
 #[cfg(any(target_os = "android", test))]
@@ -76,6 +80,18 @@ pub fn read<R: Read + Seek>(file: R) -> Option<Info> {
     let head = file.up_to(0, 12);
     let info = if head.starts_with(b"RIFF") && head.ends_with(b"AVI ") {
         avi::read(&mut file)
+    } else if mkv::is(&head) {
+        mkv::read(&mut file)
+    } else if asf::is(&head) {
+        asf::read(&mut file)
+    } else if mpeg::is(&head) {
+        mpeg::read(&mut file)
+    } else if mpeg::is_dv(&head) {
+        mpeg::read_dv(&mut file)
+    } else if web::is_flv(&head) {
+        web::read_flv(&mut file)
+    } else if web::is_ogg(&head) {
+        web::read_ogg(&mut file)
     } else if mts::layout(&mut file).is_some() {
         mts::read(&mut file)
     } else {

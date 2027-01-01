@@ -2,7 +2,7 @@
 
 use crate::h264::{camera_notes, size, units};
 use crate::source::{at, text, Source, MOST};
-use crate::{time, Info, Taken};
+use crate::{mpeg, time, Info, Taken};
 use std::io::{Read, Seek, SeekFrom};
 
 pub(crate) const PACKET: usize = 188;
@@ -144,9 +144,6 @@ pub fn read<R: Read + Seek>(file: &mut Source<R>) -> Option<Info> {
         duration: length.map_or(0, |length| (length / 90) as u32),
         ..Default::default()
     };
-    if kind != H264 {
-        return Some(out);
-    }
     let mut whole = Vec::new();
     let mut begun = false;
     for packet in packets(&head, layout).filter(of_video) {
@@ -154,6 +151,12 @@ pub fn read<R: Read + Seek>(file: &mut Source<R>) -> Option<Info> {
         if begun && whole.len() < STREAM {
             whole.extend_from_slice(packet.data);
         }
+    }
+    if kind != H264 {
+        if let Some(([width, height], _)) = mpeg::sequence(&whole).filter(|_| kind == 2) {
+            (out.width, out.height) = (width, height);
+        }
+        return Some(out);
     }
     let (mut has_size, mut has_notes) = (false, false);
     for unit in units(&whole) {

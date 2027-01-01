@@ -75,9 +75,9 @@ impl Condition {
 const KINDS: &[&str] = &[
     "JPG", "PNG", "HEIC", "MPO", "3FR", "ARW", "CR2", "CR3", "DNG", "ERF", "NEF", "NRW", "ORF",
     "PEF", "RAF", "RAW", "RW2", "SRW", "RWL", "GPR", "SR2", "SRF", "KDC", "DCR", "MEF", "FFF",
-    "IIQ", "MOS", "MRW", "CRW", "X3F", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS", "TIF", "WEBP",
-    "GIF", "BMP", "TGA", "ICO", "PNM", "QOI", "DDS", "HDR", "EXR", "FF", "AVIF", "JXL", "JP2",
-    "PSD",
+    "IIQ", "MOS", "MRW", "CRW", "X3F", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS", "MKV", "WEBM",
+    "WMV", "MPG", "VOB", "MOD", "TOD", "FLV", "OGV", "DV", "INSV", "TIF", "WEBP", "GIF", "BMP",
+    "TGA", "ICO", "PNM", "QOI", "DDS", "HDR", "EXR", "FF", "AVIF", "JXL", "JP2", "PSD",
 ];
 
 /// Those of them that are what the sensor saw.
@@ -126,6 +126,9 @@ impl Kind {
             ("HIF", "HEIC"),
             ("TIFF", "TIF"),
             ("JPE", "JPG"),
+            ("ASF", "WMV"),
+            ("MPEG", "MPG"),
+            ("M2V", "MPG"),
             ("J2K", "JP2"),
             ("PSB", "PSD"),
             ("JFIF", "JPG"),
@@ -147,7 +150,10 @@ impl Kind {
     pub fn role(self) -> Role {
         match self.name() {
             Some("MPO") => Role::Stereo,
-            Some("MP4" | "M4V" | "MOV" | "3GP" | "AVI" | "MTS") => Role::Video,
+            Some(
+                "MP4" | "M4V" | "MOV" | "3GP" | "AVI" | "MTS" | "MKV" | "WEBM" | "WMV" | "MPG"
+                | "VOB" | "MOD" | "TOD" | "FLV" | "OGV" | "DV" | "INSV",
+            ) => Role::Video,
             Some(name) if RAW.contains(&name) => Role::Raw,
             _ => Role::Picture,
         }

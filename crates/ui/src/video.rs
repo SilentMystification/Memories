@@ -224,6 +224,8 @@ pub struct Screen {
     longest: u32,
     /// Where the system can open it, if it cannot be played here.
     elsewhere: Option<PathBuf>,
+    /// For the case that it turns out that it cannot.
+    file: Option<PathBuf>,
     error: Option<String>,
     /// Stay for the next video.
     volume: Option<f32>,
@@ -372,7 +374,10 @@ impl Screen {
             return;
         }
         match opened {
-            Opened::Here(player) => {
+            Opened::Here(player, file) => {
+                // On other systems there is no way to hand it over.
+                let others = cfg!(any(windows, target_os = "macos", target_os = "linux"));
+                self.file = Some(file).filter(|_| others);
                 player.ask(VideoAsk::Volume(self.loudness()));
                 player.carry_with(Boat::fleet(gpu.clone()));
                 self.player = Some(player);
@@ -579,7 +584,9 @@ impl Screen {
         self.subject.filter(|_| self.open)?;
         let s = ui.scale;
         let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
-        let elsewhere = self.elsewhere.clone();
+        let failed = self.error.is_some() || self.state.error.is_some();
+        let other = self.file.as_ref().filter(|_| failed);
+        let elsewhere = self.elsewhere.as_ref().or(other).cloned();
         let width = match elsewhere {
             Some(_) => 280.0 * s,
             None if self.player.is_some() && self.error.is_none() => WIDEST * s,

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 /// How a video can be watched.
 #[derive(Debug)]
 pub enum Opened {
-    /// It ends when this is dropped.
-    Here(Player),
+    /// It ends when this is dropped. Other programs can have the file if it cannot be played.
+    Here(Player, PathBuf),
     /// The operating system has programs for it.
     Elsewhere(PathBuf),
     Failed(String),
@@ -38,7 +38,9 @@ pub(crate) fn open(path: &Path, wake: impl Fn() + Send + Sync + 'static) -> Open
         }
         None => return Opened::Elsewhere(own),
     };
-    player.map_or_else(Opened::Failed, Opened::Here)
+    player.map_or_else(Opened::Failed, |player| {
+        Opened::Here(player, path.to_owned())
+    })
 }
 
 /// Pictures that are decoded beside each other, before it is time for them. One of 4K takes as

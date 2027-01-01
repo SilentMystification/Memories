@@ -168,3 +168,110 @@ fn damaged_files_do_no_harm() {
     info(&boxed(b"moov", &boxed(b"meta", &deep)));
     info(&boxed(b"moov", &boxed(b"trak", b"").repeat(200_000)));
 }
+
+/// Made with ffmpeg, each from one color.
+#[test]
+fn videos_of_other_kinds_say_how_large_and_long_they_are() {
+    const MADE: Taken = Taken::World(1_588_748_889);
+    let all: [(&str, &[u8], _, _, _); 8] = [
+        (
+            "mkv",
+            include_bytes!("../data/small.mkv"),
+            (64, 48),
+            1500,
+            Some(MADE),
+        ),
+        (
+            "webm",
+            include_bytes!("../data/small.webm"),
+            (64, 48),
+            1500,
+            Some(MADE),
+        ),
+        (
+            "wmv",
+            include_bytes!("../data/small.wmv"),
+            (64, 48),
+            1500,
+            Some(MADE),
+        ),
+        (
+            "flv",
+            include_bytes!("../data/small.flv"),
+            (64, 48),
+            1500,
+            Some(MADE),
+        ),
+        (
+            "ogv",
+            include_bytes!("../data/small.ogv"),
+            (64, 48),
+            1300,
+            // Pictures at the end that are the same are left out.
+            None,
+        ),
+        (
+            "mpg",
+            include_bytes!("../data/small.mpg"),
+            (64, 48),
+            0,
+            None,
+        ),
+        // Their pixels are not square.
+        (
+            "vob",
+            include_bytes!("../data/small.vob"),
+            (1024, 576),
+            1480,
+            None,
+        ),
+        (
+            "tod",
+            include_bytes!("../data/small.tod"),
+            (768, 576),
+            1560,
+            None,
+        ),
+    ];
+    let mut rng = Rng(5);
+    for (kind, file, size, duration, taken) in all {
+        let found = info(file).unwrap_or_else(|| panic!("{kind}"));
+        assert_eq!((found.width, found.height), size, "{kind}");
+        assert_eq!((found.duration, found.taken), (duration, taken), "{kind}");
+        for _ in 0..300 {
+            let mut damaged = file.to_vec();
+            for _ in 0..1 + rng.below(5) {
+                let end = [damaged.len() as u64, 400][rng.below(2) as usize];
+                let at = rng.below(end.min(damaged.len() as u64)) as usize;
+                damaged[at] = rng.next_u64() as u8;
+            }
+            damaged.truncate(1 + rng.below(damaged.len() as u64 * 2) as usize);
+            let _ = info(&damaged);
+        }
+    }
+}
+
+#[test]
+fn tapes_say_when_they_were_recorded() {
+    let mut file = vec![0; 120_000 * 30];
+    file[..4].copy_from_slice(&[0x1F, 0x07, 0x00, 0x3F]);
+    // A block of notes: a wide picture, the date and the time.
+    file[80] = 0x56;
+    for (i, pack) in [
+        [0x61, 0x00, 0xC2, 0xFF, 0xFF],
+        [0x62, 0xFF, 0xD7, 0xE8, 0x04],
+        [0x63, 0xFF, 0x89, 0xB0, 0xD4],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        file[83 + i * 5..][..5].copy_from_slice(&pack);
+    }
+    let found = info(&file).unwrap();
+    assert_eq!(
+        (found.width, found.height, found.duration),
+        (853, 480, 1001)
+    );
+    // 2004-08-17 14:30:09
+    assert_eq!(found.taken, Some(Taken::Local(1_092_753_009)));
+}
