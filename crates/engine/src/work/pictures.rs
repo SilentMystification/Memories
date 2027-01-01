@@ -1,6 +1,7 @@
 //! Thumbnails and originals.
 
 use super::*;
+use std::borrow::Cow;
 
 /// What a worker did with a photo file.
 pub(super) enum Made {
@@ -20,7 +21,7 @@ pub(super) fn prepare(target: Target, file: &[u8], place: gpu_import::Place) -> 
     if !target.edit.is_none() {
         return None;
     }
-    let picture = picture(file)?;
+    let picture = &*picture(file)?;
     if sensor(file, picture, target.max.px()).is_some() {
         return None;
     }
@@ -260,11 +261,11 @@ pub(super) fn recolor(profile: &Profile, image: &mut Rgba) {
 }
 
 /// What can be shown of a file: itself, or the preview in a RAW file.
-pub(super) fn picture(file: &[u8]) -> Option<&[u8]> {
+pub(super) fn picture(file: &[u8]) -> Option<Cow<'_, [u8]>> {
     if raw::is_raw(file) {
-        raw::preview(file)
+        raw::any_preview(file)
     } else {
-        Some(file)
+        Some(Cow::Borrowed(file))
     }
 }
 
@@ -289,7 +290,12 @@ pub(super) fn sensor(file: &[u8], preview: &[u8], longest: u32) -> Option<Sensor
 /// The color space of a photo, unless it is sRGB.
 pub(super) fn profile(file: &[u8], metadata: &Metadata) -> Option<Profile> {
     let marked = || metadata.adobe_rgb.then(Profile::adobe_rgb).flatten();
-    Profile::embedded(picture(file)?).or_else(marked)
+    // Others than JPEG never have one.
+    let picture = match raw::is_raw(file) {
+        true => raw::preview(file),
+        false => Some(file),
+    };
+    picture.and_then(Profile::embedded).or_else(marked)
 }
 
 /// A photo file decoded for a certain size.
@@ -315,7 +321,7 @@ pub(super) fn smaller(image: image::Image, most: u32) -> image::Image {
 pub(crate) fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
     let _scope = scope("decode");
     let metadata = Metadata::parse(file)?;
-    let picture = picture(file)?;
+    let picture = &*picture(file)?;
     if let Some(sensor) = sensor(file, picture, longest) {
         let _scope = scope("develop");
         let profile = profile(file, &metadata);
@@ -599,7 +605,7 @@ impl Context {
         if known.is_none() || self.reader.info(photo).is_none() {
             return false;
         }
-        let health = guarded(|| Some(image::check(picture(file)?)));
+        let health = guarded(|| Some(image::check(&picture(file)?)));
         if health != Some(Health::Damaged) {
             // Unreadable ones are noticed by whoever tries to decode them.
             return false;
@@ -674,7 +680,7 @@ impl Context {
     ) -> Option<Original> {
         let metadata = Metadata::parse(file)?;
         let px = longest_for(changes, (metadata.width, metadata.height), px);
-        let picture = picture(file)?;
+        let picture = &*picture(file)?;
         let whole = metadata.width.max(metadata.height);
         let most = self.max_original.load(Relaxed);
         // A JPEG too large for the GPU is decoded at a size that is not, which

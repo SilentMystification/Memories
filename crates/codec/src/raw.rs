@@ -1,7 +1,12 @@
 //! Finds the preview pictures that cameras store inside RAW files. For files whose
 //! preview is small, `develop` makes a picture of the sensor data.
 
+mod rare;
+
+pub use rare::{said, Said};
+
 use crate::other;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -20,7 +25,12 @@ const MAX_FILE: u64 = 1 << 30;
 /// Fujifilm (RAF) or Canon (CR3).
 /// Without the whole file, a TIFF file that is a picture itself can be taken for one.
 pub fn is_raw(head: &[u8]) -> bool {
-    tiff_order(head).is_some() && other::kind_of(head).is_none() || is_raf(head) || is_cr3(head)
+    tiff_order(head).is_some() && other::kind_of(head).is_none()
+        || is_raf(head)
+        || is_cr3(head)
+        || rare::is_crw(head)
+        || rare::is_mrw(head)
+        || rare::is_x3f(head)
 }
 
 fn is_raf(head: &[u8]) -> bool {
@@ -47,6 +57,14 @@ pub fn preview(file: &[u8]) -> Option<&[u8]> {
     file.get(range.start as usize..range.end as usize)
 }
 
+/// The best preview as a file of its own, also if it is stored in another way than as a JPEG.
+pub fn any_preview(file: &[u8]) -> Option<Cow<'_, [u8]>> {
+    if let Some(preview) = preview(file) {
+        return Some(Cow::Borrowed(preview));
+    }
+    rare::built(file).map(Cow::Owned)
+}
+
 /// Where the best preview is. Usually reads only small parts of the file.
 pub fn find_preview<T: Read + Seek>(file: &mut T) -> Option<Range<u64>> {
     let length = file.seek(SeekFrom::End(0)).ok()?;
@@ -55,7 +73,7 @@ pub fn find_preview<T: Read + Seek>(file: &mut T) -> Option<Range<u64>> {
         let number = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
         vec![(number(84)? as u64, number(88)? as u64)]
     } else {
-        directories(file, &head)
+        directories(file, &head, &mut Vec::new())
     };
     // Cameras list some previews twice.
     candidates.sort_unstable();
@@ -122,8 +140,21 @@ fn jpeg_size(head: &[u8]) -> Option<u32> {
     }
 }
 
-/// Position and size of every JPEG that the TIFF directories list.
-fn directories<T: Read + Seek>(file: &mut T, head: &[u8]) -> Vec<(u64, u64)> {
+/// A picture with three colors that is not a JPEG.
+struct Plain {
+    width: u32,
+    height: u32,
+    compression: u32,
+    at: u64,
+}
+
+/// Position and size of every JPEG that the TIFF directories list. Adds other pictures to
+/// `plain`.
+fn directories<T: Read + Seek>(
+    file: &mut T,
+    head: &[u8],
+    plain: &mut Vec<Plain>,
+) -> Vec<(u64, u64)> {
     let Some(big) = tiff_order(head) else {
         return Vec::new();
     };
@@ -160,6 +191,7 @@ fn directories<T: Read + Seek>(file: &mut T, head: &[u8]) -> Vec<(u64, u64)> {
         };
         let (mut offset, mut length) = (None, None);
         let (mut strip, mut strip_length, mut compression) = (None, None, 0);
+        let (mut size, mut strips, mut colors) = ([0, 0], None, [0, 0]);
         for entry in entries.as_chunks::<12>().0 {
             let (kind, items) = (short(&entry[2..]), long(&entry[4..]));
             let value = if kind == 3 {
@@ -168,6 +200,11 @@ fn directories<T: Read + Seek>(file: &mut T, head: &[u8]) -> Vec<(u64, u64)> {
                 long(&entry[8..])
             };
             match short(entry) {
+                0x0100 => size[0] = value,
+                0x0101 => size[1] = value,
+                0x0106 => colors[0] = value,
+                0x0115 => colors[1] = value,
+                0x0111 if items > 1 && kind == 4 => strips = Some(value),
                 0x0103 => compression = value,
                 0x0111 if items == 1 => strip = Some(value),
                 0x0117 if items == 1 => strip_length = Some(value),
@@ -190,6 +227,22 @@ fn directories<T: Read + Seek>(file: &mut T, head: &[u8]) -> Vec<(u64, u64)> {
             pending.push(long(next));
         }
         out.extend(offset.zip(length).map(|(a, b)| (a.into(), b.into())));
+        // Usually all parts are one after the other.
+        let first = strips.and_then(|at| read_at(file, at.into(), 4));
+        let first = first.filter(|first| first.len() == 4);
+        let at = strip.or(first.map(|first| long(&first)));
+        let pixels = size[0] as u64 * size[1] as u64;
+        // Red, green and blue, or brightness and two colors.
+        let known = matches!((compression, colors), (1, [2, 3]) | (rare::KODAK, [6, 3]));
+        if let Some(at) = at.filter(|_| known && (1..1 << 28).contains(&pixels)) {
+            let (at, [width, height]) = (at.into(), size);
+            plain.push(Plain {
+                width,
+                height,
+                compression,
+                at,
+            });
+        }
         if matches!(compression, 6 | 7) {
             let strip = strip.zip(strip_length);
             out.extend(strip.map(|(a, b)| (a.into(), b.into())));

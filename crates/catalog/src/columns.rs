@@ -74,7 +74,8 @@ impl Condition {
 /// change.
 const KINDS: &[&str] = &[
     "JPG", "PNG", "HEIC", "MPO", "3FR", "ARW", "CR2", "CR3", "DNG", "ERF", "NEF", "NRW", "ORF",
-    "PEF", "RAF", "RAW", "RW2", "SRW", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS", "TIF", "WEBP",
+    "PEF", "RAF", "RAW", "RW2", "SRW", "RWL", "GPR", "SR2", "SRF", "KDC", "DCR", "MEF", "FFF",
+    "IIQ", "MOS", "MRW", "CRW", "X3F", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS", "TIF", "WEBP",
     "GIF", "BMP", "TGA", "ICO", "PNM", "QOI", "DDS", "HDR", "EXR", "FF", "AVIF", "JXL", "JP2",
     "PSD",
 ];
@@ -82,7 +83,8 @@ const KINDS: &[&str] = &[
 /// Those of them that are what the sensor saw.
 const RAW: &[&str] = &[
     "3FR", "ARW", "CR2", "CR3", "DNG", "ERF", "NEF", "NRW", "ORF", "PEF", "RAF", "RAW", "RW2",
-    "SRW",
+    "SRW", "RWL", "GPR", "SR2", "SRF", "KDC", "DCR", "MEF", "FFF", "IIQ", "MOS", "MRW", "CRW",
+    "X3F",
 ];
 
 /// A number for the name of a file, without its folder, its type and the case of letters.

@@ -146,17 +146,26 @@ impl Metadata {
 
     /// The size is that of what can be shown: the preview, or the sensor data if we develop it.
     fn of_raw<T: Read + Seek>(head: &[u8], file: &mut T) -> Option<Self> {
-        let preview = raw::find_preview(file)?;
-        file.seek(SeekFrom::Start(preview.start)).ok()?;
         let mut picture = Vec::new();
-        let size = LARGE_HEAD.min(preview.end - preview.start);
-        file.take(size).read_to_end(&mut picture).ok()?;
+        if let Some(preview) = raw::find_preview(file) {
+            file.seek(SeekFrom::Start(preview.start)).ok()?;
+            let size = LARGE_HEAD.min(preview.end - preview.start);
+            file.take(size).read_to_end(&mut picture).ok()?;
+        } else {
+            let mut whole = Vec::new();
+            file.rewind().ok()?;
+            file.read_to_end(&mut whole).ok()?;
+            picture = raw::any_preview(&whole)?.into_owned();
+        }
 
+        let said = raw::said(file);
         let container = if raw::is_cr3(head) {
             // The box holds a small TIFF file.
             let name = head.windows(4).position(|name| name == b"CMT1")?;
             Some(head[name + 4..].to_vec())
-        } else if head.starts_with(b"II") || head.starts_with(b"MM") {
+        } else if let Some(at) = minolta_exif(head) {
+            Some(head[at..].to_vec())
+        } else if said.is_none() && (head.starts_with(b"II") || head.starts_with(b"MM")) {
             let mut tiff = head.to_vec();
             // Some makers write another number, for the same structure.
             let normal: [u8; 2] = if tiff[0] == b'I' { [42, 0] } else { [0, 42] };
@@ -175,7 +184,11 @@ impl Metadata {
                 .ok()
         });
         let Some(exif) = exif else {
-            return Self::parse(&picture);
+            let mut out = Self::parse(&picture)?;
+            if let Some(said) = said {
+                out.add(said);
+            }
+            return Some(out);
         };
         let preview = dimensions(&picture)?;
         let sensor = develop::worthy(file, preview);
@@ -188,6 +201,29 @@ impl Metadata {
             out.location = Self::parse(&picture).and_then(|preview| preview.location);
         }
         Some(out)
+    }
+    /// What old RAW files say in their own way.
+    fn add(&mut self, said: raw::Said) {
+        if said.orientation >= 5 && self.orientation == 1 {
+            (self.width, self.height) = (self.height, self.width);
+        }
+        if self.orientation == 1 {
+            self.orientation = said.orientation.max(1);
+        }
+        self.taken = self.taken.or(said.taken);
+        if self.device.is_none() {
+            self.device = joined(Some(said.make), Some(said.model));
+        }
+        let number = |value: f32, factor: f32| (value * factor).round().max(0.0);
+        if self.shot == Shot::default() {
+            self.shot = Shot {
+                time: number(said.exposure, 1e6) as u32,
+                aperture: number(said.aperture, 100.0) as u16,
+                iso: number(said.iso, 1.0) as u32,
+                focal: number(said.focal, 10.0) as u16,
+                ..Default::default()
+            };
+        }
     }
 
     /// From the start of a file, or all of it. HEIC and RAW files have to be
@@ -259,6 +295,19 @@ impl Metadata {
         out.adobe_rgb = index.is_some_and(|name| name.starts_with(b"R03"));
         Some(out)
     }
+}
+
+/// Files of Minolta have a TIFF file with the description in them.
+fn minolta_exif(head: &[u8]) -> Option<usize> {
+    if !head.starts_with(b"\0MRM") {
+        return None;
+    }
+    let number = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    let mut at = 8usize;
+    while head.get(at..at + 4)? != b"\0TTW" {
+        at = at.checked_add(8 + number(at + 4)? as usize)?;
+    }
+    (at + 8 < head.len()).then_some(at + 8)
 }
 
 /// Numbers that make no sense are the same as none.

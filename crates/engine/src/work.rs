@@ -1300,7 +1300,7 @@ impl Context {
         let mut bin = (self.bin)()?;
         prune::has_room(steps, &mut *bin)?;
         let is_good = |file: &[u8]| {
-            let health = guarded(|| Some(image::check(picture(file)?)));
+            let health = guarded(|| Some(image::check(&picture(file)?)));
             health == Some(Health::Good)
         };
         for (i, step) in steps.iter().enumerate() {
@@ -1400,7 +1400,7 @@ impl Context {
             let Some(file) = path.and_then(|path| read_once(&path)) else {
                 continue;
             };
-            let health = guarded(|| Some(image::check(picture(&file)?)));
+            let health = guarded(|| Some(image::check(&picture(&file)?)));
             let condition = match health {
                 Some(Health::Good) => Condition::Good,
                 Some(Health::Damaged) => Condition::Damaged,

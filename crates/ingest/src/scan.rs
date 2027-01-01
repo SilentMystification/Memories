@@ -13,14 +13,14 @@ const PHOTOS: &[&str] = &[
 ];
 const RAW: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "dng", "erf", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
-    "srw",
+    "srw", "rwl", "gpr", "sr2", "srf", "kdc", "dcr", "mef", "fff", "iiq", "mos", "mrw", "crw",
+    "x3f",
 ];
 
 const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "3gp", "3g2", "avi", "mts", "m2ts"];
 
 /// Other names of pictures and videos, which cannot be shown. The user is told about them.
 const UNKNOWN: &[&str] = &[
-    "x3f", "mrw", "crw", "rwl", "iiq", "gpr", "sr2", "srf", "kdc", "dcr", "mef", "fff", "mos",
     "mkv", "webm", "wmv", "asf", "mpg", "mpeg", "m2v", "vob", "mod", "tod", "flv", "ogv", "dv",
     "insv",
 ];
