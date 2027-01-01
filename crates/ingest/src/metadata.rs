@@ -594,6 +594,11 @@ mod tests {
         }
         for (file, size, device) in [
             (
+                &include_bytes!("../../codec/tests/data/photo.avif")[..],
+                (24, 40),
+                Some("Maker Model"),
+            ),
+            (
                 &include_bytes!("../../codec/tests/data/lossy.jxl")[..],
                 (40, 24),
                 None,

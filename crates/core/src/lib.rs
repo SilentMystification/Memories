@@ -1,5 +1,6 @@
 //! Types shared by every Memories crate. No I/O, threads or GPU code here.
 
+pub mod boxes;
 pub mod date;
 pub mod edit;
 pub mod job;

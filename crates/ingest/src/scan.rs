@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const PHOTOS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "mpo", "png", "heic", "heif", "hif", "tif", "tiff", "webp",
     "gif", "bmp", "dib", "tga", "ico", "pnm", "ppm", "pgm", "pbm", "qoi", "dds", "hdr", "exr",
-    "ff", "jxl", "jp2", "j2k", "psd", "psb",
+    "ff", "avif", "jxl", "jp2", "j2k", "psd", "psb",
 ];
 const RAW: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "dng", "erf", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
@@ -20,9 +20,9 @@ const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "3gp", "3g2", "avi", "mts", "m2ts
 
 /// Other names of pictures and videos, which cannot be shown. The user is told about them.
 const UNKNOWN: &[&str] = &[
-    "avif", "x3f", "mrw", "crw", "rwl", "iiq", "gpr", "sr2", "srf", "kdc", "dcr", "mef", "fff",
-    "mos", "mkv", "webm", "wmv", "asf", "mpg", "mpeg", "m2v", "vob", "mod", "tod", "flv", "ogv",
-    "dv", "insv",
+    "x3f", "mrw", "crw", "rwl", "iiq", "gpr", "sr2", "srf", "kdc", "dcr", "mef", "fff", "mos",
+    "mkv", "webm", "wmv", "asf", "mpg", "mpeg", "m2v", "vob", "mod", "tod", "flv", "ogv", "dv",
+    "insv",
 ];
 
 /// A photo file or video on disk, or a RAW file without one. Paths are relative to the folder, with `/`.

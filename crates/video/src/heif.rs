@@ -3,7 +3,7 @@
 //! and cameras write them. All others are `None`, and our decoder on the processor does them.
 
 use crate::h265::{self, Settings, Vui};
-use std::collections::HashMap;
+use memories_core::boxes::{boxes, find, kinds, parts, places, properties, Grid, Reader};
 use std::ops::Range;
 
 /// Pictures in one file. Phones have fewer than 200.
@@ -166,170 +166,6 @@ impl Planes {
     }
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data, at: 0 }
-    }
-
-    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
-        let out = self.data.get(self.at..self.at.checked_add(count)?)?;
-        self.at += count;
-        Some(out)
-    }
-
-    fn number(&mut self, bytes: usize) -> Option<u64> {
-        Some(self.take(bytes)?.iter().fold(0, |n, b| n << 8 | *b as u64))
-    }
-
-    fn short(&mut self) -> Option<u32> {
-        Some(self.number(2)? as u32)
-    }
-
-    fn long(&mut self) -> Option<u32> {
-        Some(self.number(4)? as u32)
-    }
-}
-
-/// Kind and content of the boxes in one, with where they begin.
-fn boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], Range<usize>)> + '_ {
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        let mut head = Reader::new(data.get(at..)?);
-        let (size, kind) = (head.long()?, head.take(4)?);
-        let size = match size {
-            0 => data.len() - at,
-            1 => usize::try_from(head.number(8)?).ok()?,
-            size => size as usize,
-        };
-        let end = at.checked_add(size).filter(|end| *end <= data.len())?;
-        let content = at + head.at..end;
-        if content.start > content.end || size < 8 {
-            return None;
-        }
-        at = end;
-        Some((kind.try_into().ok()?, content))
-    })
-}
-
-fn find(data: &[u8], kind: &[u8; 4]) -> Option<Range<usize>> {
-    boxes(data).find(|(own, _)| own == kind).map(|(_, at)| at)
-}
-
-/// Where the parts of an item are in the file.
-fn places(
-    iloc: &[u8],
-    idat: &Range<usize>,
-    length: usize,
-) -> Option<HashMap<u32, Vec<Range<usize>>>> {
-    let mut data = Reader::new(iloc);
-    let version = data.number(4)? >> 24;
-    let sizes = data.short()? as usize;
-    let [offset, size, base, index] = [sizes >> 12, sizes >> 8 & 15, sizes >> 4 & 15, sizes & 15];
-    let index = if version > 0 { index } else { 0 };
-    let id = |data: &mut Reader| {
-        if version < 2 {
-            data.short()
-        } else {
-            data.long()
-        }
-    };
-    let count = id(&mut data)?;
-    let mut out = HashMap::new();
-    for _ in 0..count {
-        let item = id(&mut data)?;
-        let method = if version > 0 { data.short()? & 15 } else { 0 };
-        data.short()?;
-        let base = data.number(base)?;
-        let mut parts = Vec::new();
-        for _ in 0..data.short()? {
-            data.number(index)?;
-            let start = usize::try_from(base.checked_add(data.number(offset)?)?).ok()?;
-            let size = usize::try_from(data.number(size)?).ok()?;
-            // In the file, or in a box of its own for small things.
-            let start = match method {
-                0 => start,
-                1 => start.checked_add(idat.start)?,
-                _ => return None,
-            };
-            let end = start.checked_add(size).filter(|end| *end <= length)?;
-            parts.push(start..end);
-        }
-        out.insert(item, parts);
-    }
-    Some(out)
-}
-
-/// Kinds of items.
-fn kinds(iinf: &[u8]) -> Option<HashMap<u32, [u8; 4]>> {
-    let mut data = Reader::new(iinf);
-    let skip = if data.number(4)? >> 24 == 0 { 2 } else { 4 };
-    data.take(skip)?;
-    let rest = &iinf[data.at..];
-    let mut out = HashMap::new();
-    for (kind, at) in boxes(rest) {
-        let mut entry = Reader::new(&rest[at]);
-        let version = entry.number(4)? >> 24;
-        if &kind != b"infe" || version < 2 {
-            continue;
-        }
-        let id = if version == 2 {
-            entry.short()?
-        } else {
-            entry.long()?
-        };
-        entry.short()?;
-        out.insert(id, entry.take(4)?.try_into().ok()?);
-    }
-    Some(out)
-}
-
-/// The numbers of the properties of an item, from 1.
-fn properties(ipma: &[u8], wanted: u32) -> Option<Vec<usize>> {
-    let mut data = Reader::new(ipma);
-    let head = data.long()?;
-    let (long_ids, wide) = (head >> 24 > 0, head & 1 == 1);
-    for _ in 0..data.long()? {
-        let id = if long_ids {
-            data.long()?
-        } else {
-            data.short()?
-        };
-        let mut all = Vec::new();
-        for _ in 0..data.number(1)? {
-            // The highest bit says that it matters.
-            all.push(match wide {
-                true => data.short()? & 0x7FFF,
-                false => data.number(1)? as u32 & 0x7F,
-            } as usize);
-        }
-        if id == wanted {
-            return Some(all);
-        }
-    }
-    None
-}
-
-/// The pictures that another one is made of.
-fn parts(iref: &[u8], wanted: u32) -> Option<Vec<u32>> {
-    let mut data = Reader::new(iref);
-    let long = data.number(4)? >> 24 > 0;
-    let rest = &iref[data.at..];
-    for (kind, at) in boxes(rest) {
-        let mut entry = Reader::new(&rest[at]);
-        let id = |entry: &mut Reader| if long { entry.long() } else { entry.short() };
-        if &kind == b"dimg" && id(&mut entry)? == wanted {
-            let count = entry.short()?;
-            return (0..count).map(|_| id(&mut entry)).collect();
-        }
-    }
-    None
-}
-
 /// What the properties of an item say.
 #[derive(Default)]
 struct About {
@@ -394,11 +230,8 @@ impl Heif {
                 let [at] = &places.get(&primary)?[..] else {
                     return None;
                 };
-                let mut grid = Reader::new(&file[at.clone()]);
-                grid.number(1)?;
-                let bytes = if grid.number(1)? & 1 == 1 { 4 } else { 2 };
-                let (rows, columns) = (grid.number(1)? as u32 + 1, grid.number(1)? as u32 + 1);
-                let size = [grid.number(bytes)? as u32, grid.number(bytes)? as u32];
+                let grid = Grid::read(&file[at.clone()])?;
+                let (columns, rows, size) = (grid.columns, grid.rows, grid.size);
                 (columns, rows, size, parts(part(b"iref")?, primary)?)
             }
             _ => return None,

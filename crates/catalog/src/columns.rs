@@ -75,7 +75,8 @@ impl Condition {
 const KINDS: &[&str] = &[
     "JPG", "PNG", "HEIC", "MPO", "3FR", "ARW", "CR2", "CR3", "DNG", "ERF", "NEF", "NRW", "ORF",
     "PEF", "RAF", "RAW", "RW2", "SRW", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS", "TIF", "WEBP",
-    "GIF", "BMP", "TGA", "ICO", "PNM", "QOI", "DDS", "HDR", "EXR", "FF", "JXL", "JP2", "PSD",
+    "GIF", "BMP", "TGA", "ICO", "PNM", "QOI", "DDS", "HDR", "EXR", "FF", "AVIF", "JXL", "JP2",
+    "PSD",
 ];
 
 /// Those of them that are what the sensor saw.

@@ -1,8 +1,11 @@
 //! TIFF, WebP, GIF and rarer files. Cameras rarely make them, but scanners, editors and the web
 //! do.
 
+mod avif;
 mod modern;
 mod psd;
+
+pub(crate) use avif::{is_avif, wide as avif_colors};
 
 use crate::image::{message, over_white, Error, Image};
 use ::image::{DynamicImage, ImageFormat, ImageReader};
@@ -16,6 +19,7 @@ pub enum Kind {
     Tiff,
     WebP,
     Gif,
+    Avif,
     JpegXl,
     Jpeg2000,
     Photoshop,
@@ -35,6 +39,12 @@ pub fn kind<T: BufRead + Seek>(file: &mut T) -> Option<Kind> {
     file.seek(SeekFrom::Start(0)).ok()?;
     if head.starts_with(b"RIFF") && head.ends_with(b"WEBP") {
         return Some(Kind::WebP);
+    }
+    if &head[4..8] == b"ftyp" {
+        let mut start = [0; 256];
+        let length = file.read(&mut start).ok()?;
+        file.seek(SeekFrom::Start(0)).ok()?;
+        return avif::is_avif(&start[..length]).then_some(Kind::Avif);
     }
     if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
         return Some(Kind::Gif);
@@ -136,7 +146,7 @@ pub fn exif<T: BufRead + Seek>(kind: Kind, file: T) -> Option<Vec<u8>> {
 
 /// Whether its pixels are decoded the right way up, whatever is said about it.
 pub fn is_turned(kind: Kind) -> bool {
-    kind == Kind::JpegXl
+    matches!(kind, Kind::JpegXl | Kind::Avif)
 }
 
 /// As stored, before it is turned. See [`is_turned`].
@@ -148,6 +158,7 @@ pub fn size<T: BufRead + Seek>(kind: Kind, mut file: T) -> Option<(u32, u32)> {
             let decoder = gif::DecodeOptions::new().read_info(file).ok()?;
             Some((decoder.width().into(), decoder.height().into()))
         }
+        Kind::Avif => avif::size(&whole(file)?),
         Kind::JpegXl => modern::size_of_jxl(&whole(file)?),
         Kind::Jpeg2000 => modern::size_of_jp2(&whole(file)?),
         Kind::Photoshop => {
@@ -173,6 +184,7 @@ pub(crate) fn icc(file: &[u8]) -> Option<Vec<u8>> {
             let mut decoder = image_webp::WebPDecoder::new(data).ok()?;
             decoder.icc_profile().ok()?
         }
+        Kind::Avif => avif::icc(file),
         Kind::JpegXl => modern::icc_of_jxl(file),
         Kind::Jpeg2000 => modern::icc_of_jp2(file),
         Kind::Photoshop => psd::resource(file, 1039).map(<[u8]>::to_vec),
@@ -196,6 +208,7 @@ pub(crate) fn decode(kind: Kind, file: &[u8]) -> Result<Image, Error> {
             Ok(Image { width, height, rgb })
         }
         Kind::Gif => decode_gif(file),
+        Kind::Avif => avif::decode(file),
         Kind::JpegXl => modern::decode_jxl(file),
         Kind::Jpeg2000 => modern::decode_jp2(file),
         Kind::Photoshop => psd::decode(file),
@@ -417,6 +430,7 @@ mod tests {
     #[test]
     fn newer_files_and_those_of_photoshop_are_decoded() {
         is_the_picture(include_bytes!("../tests/data/lossy.jxl"), COLORS, 3);
+        is_the_picture(include_bytes!("../tests/data/simple.avif"), COLORS, 6);
         is_the_picture(include_bytes!("../tests/data/photo.jxl"), COLORS, 0);
         is_the_picture(include_bytes!("../tests/data/simple.jp2"), COLORS, 1);
         is_the_picture(include_bytes!("../tests/data/simple.psd"), COLORS, 0);
@@ -451,7 +465,8 @@ mod tests {
         let jxl = include_bytes!("../tests/data/photo.jxl");
         let jp2 = include_bytes!("../tests/data/simple.jp2");
         let psd = include_bytes!("../tests/data/simple.psd");
-        for file in [RGB, WEBP, GIF, bmp, ico, jxl, jp2, psd] {
+        let avif = include_bytes!("../tests/data/photo.avif");
+        for file in [RGB, WEBP, GIF, bmp, ico, jxl, jp2, psd, avif] {
             for end in 0..file.len() {
                 let _ = image::decode(&file[..end]);
             }

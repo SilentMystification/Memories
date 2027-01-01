@@ -13,6 +13,7 @@ gif.workspace = true
 image-webp.workspace = true
 image.workspace = true
 jxl-oxide.workspace = true
+re_rav1d.workspace = true
 hayro-jpeg2000.workspace = true
 tiff.workspace = true
 # The feature gives tests the tiles, to compare the decoder of graphics cards with it.

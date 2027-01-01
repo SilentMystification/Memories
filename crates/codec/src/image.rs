@@ -13,7 +13,7 @@ use zune_jpeg::zune_core::{
 
 /// Larger images are refused, so that a small damaged file cannot claim an
 /// enormous amount of memory.
-const MAX_PIXELS: u64 = 256 << 20;
+pub(crate) const MAX_PIXELS: u64 = 256 << 20;
 
 /// 8-bit sRGB pixels, three bytes each.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,7 +165,7 @@ pub fn is_heic(head: &[u8]) -> bool {
     let brands: [&[u8]; 8] = [
         b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1",
     ];
-    head.get(4..8) == Some(b"ftyp") && brands.contains(&brand)
+    head.get(4..8) == Some(b"ftyp") && brands.contains(&brand) && !other::is_avif(head)
 }
 
 /// Opens a HEIC file and reads its headers. Also works with an open file, of

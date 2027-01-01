@@ -13,6 +13,7 @@ You can now see your photos in a calendar, by year, month, week or day. You can 
 
 ## Features
 - TIFF, WebP and GIF files are now in the library. An animated GIF shows its first picture.
+- AVIF, JPEG XL, JPEG 2000 and Photoshop files are in the library too.
 - Old and rare pictures are in the library too: BMP, TGA, ICO, PNM, QOI, DDS, HDR and EXR.
 - The program tells you how many pictures and videos in your folders it cannot show.
 - Export stars, colors, tags, groups and people to `.xmp` files for other programs. Use the settings or the photo menu.

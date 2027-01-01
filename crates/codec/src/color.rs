@@ -53,6 +53,47 @@ impl Profile {
         ];
         Self::new([&gamma, &gamma, &gamma], columns)
     }
+    /// From the numbers that the standards have for primary colors and curves. Light that is
+    /// brighter than white paper is clipped.
+    fn standard([primaries, curve]: [u16; 2]) -> Option<Self> {
+        let columns = match primaries {
+            9 => [
+                [0.67348, 0.27904, -0.00194],
+                [0.16566, 0.67534, 0.02998],
+                [0.12505, 0.04561, 0.79686],
+            ],
+            11 | 12 => [
+                [0.51512, 0.24120, -0.00105],
+                [0.29198, 0.69225, 0.04189],
+                [0.15710, 0.06657, 0.78407],
+            ],
+            _ => [
+                [0.43607, 0.22249, 0.01392],
+                [0.38515, 0.71687, 0.09708],
+                [0.14307, 0.06061, 0.71410],
+            ],
+        };
+        let curve = match curve {
+            // White paper has 203 of 10 000 candelas.
+            16 => |x: f32| {
+                let x = x.powf(1.0 / 78.84375);
+                let part = (x - 0.8359375).max(0.0) / (18.851_563 - 18.6875 * x);
+                part.powf(1.0 / 0.15930176) * 10_000.0 / 203.0
+            },
+            // White paper is at three quarters.
+            18 => |x: f32| {
+                let light = |x: f32| match x <= 0.5 {
+                    true => x * x / 3.0,
+                    false => (((x - 0.559_910_7) / 0.178_832_77).exp() + 0.284_668_92) / 12.0,
+                };
+                light(x) / light(0.75)
+            },
+            4 => |x: f32| x.powf(2.2),
+            8 => |x: f32| x,
+            _ => srgb_curve,
+        };
+        Self::new([&curve, &curve, &curve], columns)
+    }
 
     /// The profile embedded in a JPEG, PNG or HEIC file. `None` if there is none, if
     /// it is sRGB anyway, or if it is of a kind that photos do not use.
@@ -60,6 +101,9 @@ impl Profile {
         if is_heic(file) {
             let decoder = heic_decoder(ZCursor::new(file)).ok()?;
             return Self::parse(decoder.icc_data()?);
+        }
+        if let Some(colors) = other::avif_colors(file) {
+            return Self::standard(colors);
         }
         let icc = icc_of_jpeg(file).or_else(|| icc_of_png(file));
         Self::parse(&icc.or_else(|| other::icc(file))?)
@@ -238,6 +282,22 @@ fn icc_of_png(file: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_are_known_by_number() {
+        assert_eq!(Profile::standard([1, 13]), None);
+        for (primaries, curve, white) in [(12, 13, 255), (9, 16, 148), (9, 18, 191)] {
+            let profile = Profile::standard([primaries, curve]).unwrap();
+            let sum = |row: [f32; 3]| row.iter().sum::<f32>();
+            assert!(profile
+                .matrix
+                .iter()
+                .all(|row| (sum(*row) - 1.0).abs() < 0.01));
+            // Paper stays white.
+            assert!((profile.curves[1][white] - 1.0).abs() < 0.03, "{curve}");
+            assert!(profile.curves[1][white / 2] < 0.3);
+        }
+    }
     use memories_testkit::photo::{jpeg, JpegSpec};
     use memories_testkit::Rng;
 
