@@ -730,6 +730,12 @@ impl Viewer {
                 shared.second_disk_busy = true;
                 shared.engine.copy_to_second_disk(folder, files);
             }
+            Answer::BurstTop(shots, best) => self.show_for_burst(shared, &shots, best),
+            Answer::ShowShot(photo) => {
+                self.show_list(shared, "Suggested shot", vec![photo]);
+            }
+            Answer::ShowList(title, photos) => self.show_list(shared, title, photos),
+            Answer::FindDuplicates => shared.engine.find_duplicates(),
             Answer::ShowPhotos(photos) => self.show_photos(shared, &photos),
             Answer::UndoSideFiles => shared.engine.undo_side_files(),
             Answer::Note(photos, text) => shared.engine.note(photos, text),
@@ -1166,6 +1172,95 @@ impl Viewer {
             .button("Add to them", Answer::WriteSideFiles(Some(photos), true));
         self.ask(shared, ask);
     }
+    fn show_list(&mut self, shared: &mut Shared, title: &str, photos: Vec<PhotoId>) {
+        let view = memories_engine::View {
+            title: title.into(),
+            photos,
+            value: None,
+            criteria: Vec::new(),
+        };
+        self.open_view(shared, view, false);
+    }
+
+    /// Once nothing else is asked: what the user could do without.
+    pub(super) fn suggest_cleanup(&mut self, shared: &mut Shared) {
+        if shared.spare.is_none() || !self.is_main() || self.has_popup() {
+            return;
+        }
+        let Some(found) = shared.spare.take() else {
+            return;
+        };
+        self.panel.side.drawer.open = false;
+        let numbers = &self.scene.numbers;
+        let lots = [
+            ("Blurred photos", found.blurred),
+            ("Screenshots", found.screenshots),
+            ("Videos of more than 500 MB", found.videos),
+        ];
+        let some = numbers.copies > 0 || lots.iter().any(|(_, lot)| !lot.0.is_empty());
+        let mut ask = match some {
+            true => Ask::new("Clean up", "Close").text(
+                "These are only suggestions. Memories removes nothing. Press X to reject a photo, \
+                 and search for is:rejected to find all of them",
+            ),
+            false => Ask::new("There is nothing to clean up", "Close"),
+        };
+        if found.unseen > 0 {
+            ask = ask.text(format!(
+                "Memories has not looked at {} yet, because there is no thumbnail",
+                counted(found.unseen, "photo")
+            ));
+        }
+        for (title, (photos, size)) in lots {
+            if !photos.is_empty() {
+                let label = format!("{title}: {} ({})", photos.len(), bytes(size));
+                ask = ask.button(&label, Answer::ShowList(title, photos));
+            }
+        }
+        if numbers.copies > 0 {
+            let size = bytes(numbers.copies_size);
+            let label = format!("Duplicates: {} ({size})", numbers.copies);
+            ask = ask.button(&label, Answer::FindDuplicates);
+        }
+        self.ask(shared, ask);
+    }
+
+    /// Once nothing else is asked: which shot of a burst may be the best.
+    pub(super) fn suggest_shot(&mut self, shared: &mut Shared) {
+        if shared.best_shot.is_none() || !self.is_main() || self.has_popup() {
+            return;
+        }
+        let Some(found) = shared.best_shot.take() else {
+            return;
+        };
+        let place = found
+            .shots
+            .iter()
+            .position(|shot| Some(*shot) == found.best);
+        let Some((best, place)) = found.best.zip(place) else {
+            return self.show_message("The shots cannot be compared: they cannot be read".into());
+        };
+        let count = found.shots.len();
+        let mut ask = Ask::new(&format!("Shot {} may be the best", place + 1), "Close");
+        ask = ask.text(match found.closed {
+            0 => format!("It seems to be the sharpest of {count} shots"),
+            _ => format!("It seems to be the sharpest of {count} shots without closed eyes"),
+        });
+        if found.closed > 0 {
+            let shots = counted(found.closed, "shot");
+            ask = ask.text(format!("Somebody seems to have closed the eyes in {shots}"));
+        }
+        if found.unread > 0 {
+            let shots = counted(found.unread, "shot");
+            ask = ask.text(format!("Memories could not read {shots}"));
+        }
+        let ask = ask
+            .text("This is only a suggestion. Nothing changes until you choose")
+            .button("Show it", Answer::ShowShot(best))
+            .button("Show it for the burst", Answer::BurstTop(found.shots, best));
+        self.ask(shared, ask);
+    }
+
     /// Once nothing else is asked: which photos have no copy on the second disk.
     pub(super) fn tell_of_second_disk(&mut self, shared: &mut Shared) {
         if shared.second_disk.is_none() || !self.is_main() || self.has_popup() {

@@ -723,6 +723,7 @@ impl Viewer {
                 ignored: &shared.ignored,
                 side_files: shared.side_files,
                 second_disk_busy: shared.second_disk_busy,
+                cleaning: shared.cleaning,
                 gpu: &shared.gpu.info.name,
                 cards: &shared.cards,
                 frame_modes: shared.frame_modes,
@@ -911,6 +912,8 @@ impl Viewer {
         }
         self.ask_about_others_files(shared);
         self.tell_of_second_disk(shared);
+        self.suggest_shot(shared);
+        self.suggest_cleanup(shared);
         if let Some((camera, answer)) = shared.notices.answered.take() {
             shared.answer_camera(camera, answer);
         }
@@ -1009,6 +1012,7 @@ impl Viewer {
             Some(Change::BackupFolder(true)) => self.actions.push(Action::PickBackupFolder),
             Some(Change::BackupFolder(false)) => shared.backup_picked(None),
             Some(Change::SecondDisk(true)) => self.actions.push(Action::PickSecondDisk),
+            Some(Change::CleanUp) => shared.clean_up(),
             Some(Change::SecondDisk(false)) => shared.engine.stop_second_disk(),
             Some(Change::PickBackup) => self.actions.push(Action::PickBackup),
             Some(Change::Restore(index)) => {

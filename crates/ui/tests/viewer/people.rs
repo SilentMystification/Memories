@@ -313,3 +313,58 @@ fn another_shot_stands_for_a_burst() {
         assert_eq!(all.iter().filter(|id| picked(id)).count(), 1);
     }
 }
+
+/// Nothing changes until the user has said so.
+#[test]
+fn the_best_shot_of_a_burst_is_suggested() {
+    const BEST_SHOT: u64 = 4397;
+    const FOR_BURST: u64 = 3012;
+    let write = |photos: &Path| {
+        for seed in 0..5u64 {
+            let taken = format!("2024:06:01 12:00:0{seed}");
+            let file = jpeg(&JpegSpec {
+                width: 600,
+                height: 400,
+                seed,
+                // Only the fourth one has its fine details.
+                quality: if seed == 3 { 95 } else { 3 },
+                exif: Some(Exif {
+                    make: "Test",
+                    model: "One",
+                    taken: &taken,
+                    orientation: 1,
+                    gps: None,
+                    shot: None,
+                }),
+                ..Default::default()
+            });
+            std::fs::write(photos.join(format!("{seed}.jpg")), file).unwrap();
+        }
+    };
+    let start = |dir: &Path| Engine::undisturbed(dir.join("data"), GpuImport::Off, None, waker());
+    let pixels = match std::env::var_os("MEMORIES_PICTURES") {
+        Some(_) => SIZE,
+        None => UNSEEN,
+    };
+    let Some(mut test) = Test::with_shown(pixels, [5, 1], write, start) else {
+        return;
+    };
+    let (top, all) = {
+        let (top, all) = test.viewer.scene().bursts.iter().next().unwrap();
+        (*top, all.clone())
+    };
+    assert_eq!(top, all[2], "the middle");
+    test.menu(Mouse, test.viewer.photo_position(0));
+    test.tap_control(Mouse, BEST_SHOT);
+    test.until("the suggestion", |t| {
+        t.viewer.target_rect(FOR_BURST).is_some()
+    });
+    test.rest();
+    test.picture("best-shot");
+    assert!(test.viewer.scene().marks.is_empty());
+    assert!(test.viewer.scene().bursts.contains_key(&top));
+    test.tap_control(Mouse, FOR_BURST);
+    test.until("the sharp one", |t| {
+        t.viewer.scene().bursts.contains_key(&all[3])
+    });
+}

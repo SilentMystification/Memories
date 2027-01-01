@@ -242,7 +242,10 @@ impl Ui {
                     Event::MergesRefused(why) => self.problems.push(why),
                     Event::Update(_) => {}
                     Event::SideFiles(done) => self.side_files.push(done),
-                    Event::SideFilesKept(_) | Event::SecondDisk(_) => {}
+                    Event::SideFilesKept(_)
+                    | Event::SecondDisk(_)
+                    | Event::BestShot(_)
+                    | Event::Cleanup(_) => {}
                     Event::Ignored(all, new) => self.ignored.push((all, new)),
                     Event::OldDates { jpeg, beside } => self.old_dates = [jpeg, beside],
                     Event::FaceModel(news) => self.face_model.push(news),

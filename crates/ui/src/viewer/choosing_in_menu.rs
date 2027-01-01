@@ -6,6 +6,22 @@ use super::*;
 const MOST_RANDOMS: usize = 500;
 
 impl Viewer {
+    /// Picks this shot, and no other of the same burst.
+    pub(super) fn show_for_burst(&mut self, shared: &mut Shared, shots: &[PhotoId], best: PhotoId) {
+        let marks = &self.scene.marks;
+        let picked = |id: &&PhotoId| marks.get(id).is_some_and(|m| m.picked == Some(true));
+        let others = shots.iter().filter(|id| **id != best).filter(picked);
+        let others: Vec<PhotoId> = others.copied().collect();
+        if let Some(field) = self.scene.snapshot.fields.flags() {
+            if !others.is_empty() {
+                shared.engine.clear(others, field);
+            }
+        }
+        let (field, value) = (fields::FLAG, fields::PICKED);
+        shared.engine.assign(vec![best], field, value);
+        self.show_message("It stands for the burst now".into());
+    }
+
     pub(super) fn choose(&mut self, shared: &mut Shared, choice: Choice) {
         let window = matches!(choice, Choice::PhotoWindow(_) | Choice::GroupWindow(_));
         if Self::leaves_show(&choice) {
@@ -103,6 +119,7 @@ impl Viewer {
             }
             Choice::BackUp => shared.engine.back_up(),
             Choice::Rescan => shared.rescan(),
+            Choice::CleanUp => shared.clean_up(),
             Choice::FindDuplicates => shared.engine.find_duplicates(),
             Choice::Metadata(index) => self.open_metadata(index),
             Choice::Slides(index) => {
@@ -280,21 +297,16 @@ impl Viewer {
                 self.open_view(shared, view, window);
                 shared.burst_opened();
             }
+            Choice::BestShot(index) => {
+                let shots = self.scene.bursts.get(&self.scene.photo_id(index)).cloned();
+                let shots = shots.unwrap_or_default();
+                self.show_message(format!("Comparing {} shots", shots.len()));
+                shared.engine.best_shot(shots);
+            }
             Choice::BurstTop(index) => {
                 let photo = self.scene.photo_id(index);
-                // Only one of them can be.
-                let marks = &self.scene.marks;
-                let picked = |id: &PhotoId| marks.get(id).is_some_and(|m| m.picked == Some(true));
                 let shown = (0..self.scene.layout.photos.len()).map(|i| self.scene.photo_id(i));
-                let others: Vec<PhotoId> = shown.filter(|id| *id != photo && picked(id)).collect();
-                if let Some(field) = self.scene.snapshot.fields.flags() {
-                    if !others.is_empty() {
-                        shared.engine.clear(others, field);
-                    }
-                }
-                let (field, value) = (fields::FLAG, fields::PICKED);
-                shared.engine.assign(vec![photo], field, value);
-                self.show_message("It stands for the burst now".into());
+                self.show_for_burst(shared, &shown.collect::<Vec<_>>(), photo);
             }
             Choice::Merge(index, true) => {
                 let mut photos = self.acted_on(index);

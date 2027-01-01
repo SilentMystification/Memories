@@ -61,6 +61,11 @@ pub struct Shared {
     pub(crate) others_files: Vec<PhotoId>,
     /// A second disk is compared or copied to.
     pub second_disk_busy: bool,
+    pub(crate) best_shot: Option<memories_engine::BestShot>,
+    /// Photos are looked at for the cleanup page.
+    pub cleaning: bool,
+    /// What was found for it. The user is told once.
+    pub(crate) spare: Option<memories_engine::Spare>,
     /// What was found there. The user is told once nothing else is asked.
     pub(crate) second_disk: Option<memories_engine::Checked>,
     pub(crate) gpu: Gpu,
@@ -249,6 +254,9 @@ impl Shared {
             others_files: Vec::new(),
             second_disk_busy: false,
             second_disk: None,
+            best_shot: None,
+            cleaning: false,
+            spare: None,
             text_model: None,
             look_model: None,
             people: Arc::default(),
@@ -789,6 +797,27 @@ impl Shared {
         self.engine.check_second_disk(folder);
     }
 
+    /// Looks for photos that the user could do without, or stops that.
+    pub(crate) fn clean_up(&mut self) {
+        match self.cleaning {
+            true => self.engine.stop_cleanup(),
+            false => self.engine.clean_up(),
+        }
+        self.cleaning = !self.cleaning;
+    }
+
+    fn cleanup_news(&mut self, how: memories_engine::Cleanup) {
+        use memories_engine::Cleanup;
+        self.cleaning = matches!(how, Cleanup::Looking(_));
+        self.notices.cleanup(match &how {
+            Cleanup::Looking(done) => Some(*done),
+            _ => None,
+        });
+        if let Cleanup::Found(found) = how {
+            self.spare = Some(found);
+        }
+    }
+
     fn second_disk_news(&mut self, how: SecondDisk) {
         self.second_disk_busy = matches!(how, SecondDisk::Checking(_) | SecondDisk::Copying(_));
         let (copying, done) = match &how {
@@ -997,6 +1026,8 @@ impl Shared {
                     }
                 }
                 Event::SideFilesKept(count) => self.side_files = count,
+                Event::Cleanup(how) => self.cleanup_news(how),
+                Event::BestShot(found) => self.best_shot = Some(found),
                 Event::SecondDisk(how) => self.second_disk_news(how),
                 Event::OldDates { jpeg, beside } => self.old_dates = [jpeg, beside],
                 Event::Damaged(count) => self.notices.damaged(count),

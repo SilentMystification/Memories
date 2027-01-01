@@ -425,6 +425,14 @@ impl Scene {
                 && !photos.edited.contains_key(&self.photo_id(index))
     }
 
+    /// Rows of all that is shown in the library, each picture and each Live Photo once.
+    pub(crate) fn once(&self) -> Vec<u32> {
+        match &self.made {
+            Some(made) => made.copies.once.clone(),
+            None => self.snapshot.shown(),
+        }
+    }
+
     /// Whether a short video belongs to the photo.
     pub fn is_live(&self, index: usize) -> bool {
         let photo = self.photo_at(index);

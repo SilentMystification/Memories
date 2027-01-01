@@ -81,6 +81,7 @@ pub enum Choice {
     BackUp,
     Rescan,
     FindDuplicates,
+    CleanUp,
     /// Everything that can be said about a photo, or all chosen ones.
     Metadata(usize),
     /// Where the photo was taken.
@@ -179,6 +180,8 @@ pub enum Choice {
     Burst(usize),
     /// This one stands for its burst.
     BurstTop(usize),
+    /// Compare all shots of the same burst.
+    BestShot(usize),
     /// 0 takes them away.
     Stars(usize, u8),
     Color(usize, Option<u8>),
@@ -229,6 +232,8 @@ const COLORS: Id = crate::widgets::Id(940);
 const TAG_GROUP: Id = crate::widgets::Id(951);
 const PICK: Id = crate::widgets::Id(952);
 const REJECT: Id = crate::widgets::Id(953);
+const CLEAN_UP: Id = crate::widgets::Id(4395);
+pub const BEST_SHOT: Id = crate::widgets::Id(4397);
 const BURST: Id = crate::widgets::Id(954);
 pub const BURST_TOP: Id = crate::widgets::Id(1735);
 /// One for each format.
@@ -367,6 +372,7 @@ impl Menu {
         add(BACK_UP, "Back up the library now", Choice::BackUp);
         add(RESCAN, "Look for new and changed files", Choice::Rescan);
         add(DUPLICATES, "Find duplicates", Choice::FindDuplicates);
+        add(CLEAN_UP, "Clean up…", Choice::CleanUp);
         Self {
             at,
             area: Rect::default(),
@@ -516,6 +522,7 @@ impl Menu {
             if let Some(burst) = scene.photo_at(index).and_then(|id| scene.bursts.get(&id)) {
                 let label = format!("Show {} shots", burst.len());
                 add(BURST, &label, Choice::Burst(index));
+                add(BEST_SHOT, "Suggest the best shot", Choice::BestShot(index));
             }
         }
         if let Some(index) = photo.filter(|_| HAS_FILES) {

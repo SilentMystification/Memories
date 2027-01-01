@@ -577,6 +577,18 @@ impl Coordinator {
                 let work = Work::SecondDisk(folder, files, stop);
                 let _ = self.submit(work, Priority::Visible, 0);
             }
+            Command::BestShot(shots) => {
+                let _ = self.submit(Work::BestShot(shots), Priority::Visible, 0);
+            }
+            Command::CleanUp(begin) => {
+                let stop = Arc::new(AtomicBool::new(false));
+                let old = std::mem::replace(&mut self.cleanup, stop.clone());
+                old.store(true, Relaxed);
+                if begin {
+                    let work = Work::CleanUp(self.scene.clone(), stop);
+                    let _ = self.submit(work, Priority::Visible, 0);
+                }
+            }
             Command::StopSecondDisk => self.second_disk.store(true, Relaxed),
             Command::UndoSideFiles => {
                 let _ = self.submit(Work::UndoSideFiles, Priority::Visible, 0);

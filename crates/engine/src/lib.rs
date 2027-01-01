@@ -5,9 +5,11 @@
 //! and gives the work to a [`memories_scheduler::Scheduler`].
 
 mod album;
+mod best_shot;
 mod brackets;
 mod bring;
 mod cameras;
+mod cleanup;
 mod clock;
 mod coordinator;
 mod disk;
@@ -62,8 +64,10 @@ mod write_times;
 pub const CATALOG_FORMAT: i64 = memories_catalog::Catalog::FORMAT;
 
 pub use album::{Album, AlbumPhoto};
+pub use best_shot::BestShot;
 pub use bring::{Bring, Brought, ImportFolders};
 pub use cameras::{Camera, CameraRule};
+pub use cleanup::{Cleanup, Spare, LARGE_VIDEO};
 pub use clock::{parse_time, shift_text, time_text};
 pub use drives::Search as OriginalSearch;
 pub use duplicates::DuplicateSet;
@@ -616,6 +620,10 @@ pub enum Event {
     Ignored(std::collections::BTreeMap<String, usize>, bool),
     /// How [`Engine::check_second_disk`] and [`Engine::copy_to_second_disk`] go.
     SecondDisk(SecondDisk),
+    /// How [`Engine::clean_up`] goes.
+    Cleanup(Cleanup),
+    /// Answer to [`Engine::best_shot`].
+    BestShot(BestShot),
     /// Answer to [`Engine::write_side_files`].
     SideFiles(SideFiles),
     /// How many `.xmp` files [`Engine::undo_side_files`] is about.
@@ -1372,6 +1380,22 @@ impl Engine {
     /// Copies files that [`Self::check_second_disk`] has found there. Nothing is replaced.
     pub fn copy_to_second_disk(&self, folder: PathBuf, files: Arc<Vec<Alone>>) {
         self.send(Command::SecondDisk(folder, Some(files)));
+    }
+
+    /// Looks at all shots of a burst for the sharpest one with open eyes. Nothing changes.
+    /// See [`Event::BestShot`].
+    pub fn best_shot(&self, shots: Vec<PhotoId>) {
+        self.send(Command::BestShot(shots));
+    }
+
+    /// Looks for blurred photos, screenshots and very large videos. Nothing changes. Only one
+    /// goes on at a time. See [`Event::Cleanup`].
+    pub fn clean_up(&self) {
+        self.send(Command::CleanUp(true));
+    }
+
+    pub fn stop_cleanup(&self) {
+        self.send(Command::CleanUp(false));
     }
 
     pub fn stop_second_disk(&self) {

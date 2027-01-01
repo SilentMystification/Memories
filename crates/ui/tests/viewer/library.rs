@@ -526,3 +526,71 @@ fn photos_without_a_copy_are_copied_to_a_second_disk() {
     test.shared.second_disk_picked(second);
     test.until("that all have one", |t| t.viewer.has_popup());
 }
+
+/// It only makes lists, and what was rejected is not suggested again.
+#[test]
+fn photos_to_do_without_are_suggested() {
+    const CLEAN_UP: u64 = 4396;
+    const FIRST: u64 = 3011;
+    let Some(mut test) = Test::with_files_and_pixels() else {
+        return;
+    };
+    // Broad waves: nothing in it is sharp.
+    let (width, height) = (900u32, 600u32);
+    let mut image = memories_codec::image::Image::new(width, height);
+    for (i, pixel) in image.rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        let wave = (x as f32 / 14.0).sin() * (y as f32 / 17.0).cos();
+        pixel.fill((128.0 + 110.0 * wave) as u8);
+    }
+    let blurred = memories_codec::encode::jpeg(&image, 90, None).unwrap();
+    std::fs::write(test.photos.join("waves.jpg"), blurred).unwrap();
+    let screen = jpeg(&JpegSpec {
+        seed: 77,
+        ..Default::default()
+    });
+    std::fs::write(test.photos.join("Screenshot_20260101.jpg"), screen).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    let before = test.viewer.scene().base.len();
+    test.until("two more", |t| {
+        t.viewer.scene().base.len() == before + 2 && t.shared.progress().thumbs_left == 0
+    });
+    test.quiet();
+
+    let look = |test: &mut Test| {
+        test.input(Input::Key(Key::Settings));
+        test.rest();
+        test.tap_control(Mouse, CLEAN_UP);
+        test.until("the lists", |t| t.viewer.target_rect(FIRST).is_some());
+        test.rest();
+    };
+    look(&mut test);
+    test.picture("cleanup");
+    test.viewer.take_actions();
+    let button = test.center(FIRST);
+    test.input(Input::Down(Mouse, 7, button));
+    test.input(Input::Up(Mouse, 7, button));
+    test.frame();
+    let actions = test.viewer.take_actions();
+    let [Action::OpenTab(id, title)] = &actions[..] else {
+        panic!("no tab: {actions:?}")
+    };
+    assert_eq!(title, "Blurred photos");
+    let view = Viewer::with_id(&test.shared, *id, SIZE.map(|side| side as f32), 1.0);
+    let main = std::mem::replace(&mut test.viewer, view);
+    test.windows.push(main);
+    test.until("the blurred one", |t| t.viewer.scene().base.len() == 1);
+    assert!(test.viewer.scene().marks.is_empty(), "nothing is rejected");
+    test.rest();
+    // Once it is rejected, only the other one is left.
+    let blurred = test.viewer.scene().photo_id(0);
+    test.watch(0);
+    test.input(Input::Key(Key::Flag(false)));
+    test.viewer = test.windows.pop().unwrap();
+    test.until("rejected", |t| {
+        t.viewer.scene().marks.contains_key(&blurred)
+    });
+    test.rest();
+    look(&mut test);
+    assert!(!test.there(FIRST + 1));
+}

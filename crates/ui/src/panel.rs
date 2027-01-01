@@ -56,6 +56,8 @@ pub enum Change {
     Restore(usize),
     Rescan,
     FindDuplicates,
+    /// Look for photos to do without, or stop that.
+    CleanUp,
     /// Decide about photos that may be the same picture.
     Resolve,
     /// Forget what was searched for.
@@ -213,6 +215,7 @@ const BACKUPS: Id = crate::widgets::Id(1 << 23);
 /// More of them would only be in the way.
 const MOST_BACKUPS: usize = 6;
 /// Four buttons.
+const CLEAN_UP: Id = crate::widgets::Id(4396);
 const SECOND_DISK: Id = crate::widgets::Id(4399);
 const BACKUP: Id = crate::widgets::Id(70);
 /// One for each of [`Tab::ALL`].
@@ -324,6 +327,7 @@ pub struct Shown<'a> {
     /// `.xmp` files that the program wrote for other programs.
     pub side_files: usize,
     pub second_disk_busy: bool,
+    pub cleaning: bool,
     pub gpu: &'a str,
     /// Empty until they are known.
     pub cards: &'a [Card],
@@ -1523,6 +1527,15 @@ impl Panel {
                 let find = Rect::new(left, y, width, target);
                 if ui.button(FIND_DUPLICATES, find, None, "Find duplicates", false) {
                     change = Some(Change::FindDuplicates);
+                }
+                y += target + gap;
+                let label = match shared.cleaning {
+                    true => "Stop looking for photos to clean up",
+                    false => "Clean up…",
+                };
+                let rect = Rect::new(left, y, width, target);
+                if ui.button(CLEAN_UP, rect, None, label, false) {
+                    change = Some(Change::CleanUp);
                 }
                 y += target + gap;
                 if shared.possible > 0 {

@@ -232,6 +232,12 @@ pub enum Answer {
     /// Copies them into this folder.
     CopyToSecondDisk(PathBuf, Arc<Vec<memories_engine::Alone>>),
     ShowPhotos(Vec<PhotoId>),
+    /// Of all these shots, this one stands for the burst.
+    BurstTop(Vec<PhotoId>, PhotoId),
+    ShowShot(PhotoId),
+    /// With a title for them.
+    ShowList(&'static str, Vec<PhotoId>),
+    FindDuplicates,
     Note(Vec<PhotoId>, String),
     /// Puts a group into the one with this name, or takes it out.
     Nest(u32, Option<String>),

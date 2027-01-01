@@ -240,6 +240,7 @@ enum Topic {
     /// Pictures of several exposures.
     Merge,
     SecondDisk,
+    Cleanup,
 }
 
 /// What a notice offers besides closing it.
@@ -633,6 +634,17 @@ impl Notices {
     pub fn list(&mut self) -> &mut Scroll {
         &mut self.scroll
     }
+    /// Photos are looked at for the cleanup page. `None` when that has ended.
+    pub fn cleanup(&mut self, done: Option<[usize; 2]>) {
+        let Some([done, all]) = done else {
+            return self.dismiss(Topic::Cleanup);
+        };
+        let note = format!("{done} of {}", counted(all, "photo"));
+        let share = (all > 0).then(|| done as f32 / all as f32);
+        let title = "Looking for what you could do without";
+        self.working(Topic::Cleanup, title, note, share);
+    }
+
     /// Photos are compared with a second disk, or copied there. `None` when that has ended.
     pub fn second_disk(&mut self, copying: bool, done: Option<[usize; 2]>) {
         let Some([done, all]) = done else {

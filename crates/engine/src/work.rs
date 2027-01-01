@@ -1,8 +1,10 @@
 //! Jobs that run on scheduler workers.
 
 use crate::album::{self, Album, AlbumPhoto};
+use crate::best_shot;
 use crate::bring::{self, Bring, Brought, ImportFolders, Shot};
 use crate::cameras::{self, Camera, Copied};
+use crate::cleanup::{self, Cleanup};
 use crate::coordinator::Command;
 use crate::disk::{content_hash, hash_file, read_cached, read_once, real_path};
 use crate::drives;
@@ -256,6 +258,9 @@ pub(crate) enum Work {
     /// `true` if files of other programs are added to.
     WriteSideFiles(Vec<(PhotoId, memories_ingest::Said)>, bool),
     UndoSideFiles,
+    BestShot(Vec<PhotoId>),
+    /// See [`crate::cleanup`]. The last one ends it.
+    CleanUp(Arc<Scene>, Arc<AtomicBool>),
     /// See [`Command::SecondDisk`]. The last one ends it.
     SecondDisk(PathBuf, Option<Arc<Vec<crate::Alone>>>, Arc<AtomicBool>),
     /// Reads the first of these files that has pictures for both eyes.
@@ -320,6 +325,8 @@ impl Work {
             Work::WriteSideFiles(..) => "write .xmp files",
             Work::UndoSideFiles => "undo .xmp files",
             Work::SecondDisk(..) => "look at a second disk",
+            Work::CleanUp(..) => "look for photos to do without",
+            Work::BestShot(_) => "compare the shots of a burst",
             Work::Stereo(_) => "3D",
             Work::OpenVideo(..) => "open a video",
             Work::Files(..) => "look for the files of photos",
@@ -406,6 +413,8 @@ pub(crate) struct Context {
     pub library: PathBuf,
     pub catalog: Arc<Catalog>,
     pub reader: Reader,
+    /// Which photos are blurred, as far as it was looked at since the start.
+    pub blurred: Mutex<cleanup::Known>,
     pub store: Lane<Store>,
     pub hands: Arc<Hands>,
     pub gpus: Lane<GpuJob>,
@@ -1191,6 +1200,52 @@ impl Context {
                 self.event(Event::SideFiles(done));
                 let kept = crate::side_files::kept(&self.library);
                 self.event(Event::SideFilesKept(kept));
+            }
+            Work::BestShot(shots) => {
+                let finder = memories_faces::YuNet::new(&Default::default()).ok();
+                let finder = finder
+                    .as_ref()
+                    .map(|own| own as &dyn memories_faces::Finder);
+                let look = |photo: &PhotoId| {
+                    memories_scheduler::alive();
+                    let path = self.catalog.photo_path(*photo).ok();
+                    let file = path
+                        .filter(|_| !cancelled())
+                        .and_then(|path| read_once(&path))?;
+                    let image = decode(&file, best_shot::LONGEST)?.image;
+                    best_shot::look(&image, finder)
+                };
+                let looked = shots.iter().map(|photo| guarded(|| look(photo)));
+                let looked: Vec<_> = looked.collect();
+                self.event(Event::BestShot(best_shot::choose(shots, &looked)));
+            }
+            Work::CleanUp(scene, stop) => {
+                let stop = || stop.load(Relaxed) || cancelled();
+                let tell = |how| self.event(Event::Cleanup(how));
+                let paths = self.catalog.paths().unwrap_or_default();
+                let paths = paths.into_iter().collect();
+                let on = |done| tell(Cleanup::Looking(done));
+                let photos = &scene.snapshot.photos;
+                // What the user has rejected needs no suggestion.
+                let rejected = |row: &u32| {
+                    let mark = scene.marks.get(&photos.id[*row as usize]);
+                    mark.is_some_and(|mark| mark.picked == Some(false))
+                };
+                let mut rows = scene.once();
+                rows.retain(|row| !rejected(row));
+                let found = cleanup::look(
+                    photos,
+                    &rows,
+                    &paths,
+                    &self.reader,
+                    &self.blurred,
+                    &stop,
+                    &on,
+                );
+                tell(match stop() {
+                    true => Cleanup::Stopped,
+                    false => Cleanup::Found(found),
+                });
             }
             Work::SecondDisk(folder, files, stop) => {
                 let stop = || stop.load(Relaxed) || cancelled();
