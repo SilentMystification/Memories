@@ -505,18 +505,34 @@ impl Coordinator {
                 self.habits.forget(since);
                 self.catalog.save_setting(HABITS.into(), self.habits.text());
             }
-            Command::DrivesSeen(seen) => {
+            Command::DrivesSeen(seen, readable) => {
                 self.looking_for_drives = false;
                 for (folder, now) in &seen {
-                    // Scanned once for each change, because something else can be at its place.
-                    let reachable = now.0 || now.1.is_some();
-                    if reachable && self.drives.get(folder) != Some(now) {
+                    // Scanned once for each change, because something else can be at its place,
+                    // and for as long as its files are there.
+                    let new = now.is_reachable() && self.drives.get(folder) != Some(now);
+                    if (now.ready || new) && !self.scanning.contains(folder) {
                         self.scan_at.insert(*folder, Instant::now());
                         // What could not be made while it was away can be made now.
                         self.try_again(*folder);
                     }
                 }
                 self.drives = seen;
+                self.read_again(readable);
+            }
+            Command::FolderBack => self.layout_needed = true,
+            Command::DrivesStuck => {
+                self.looking_for_drives = false;
+                self.drives_at = Instant::now() + super::soon(STUCK_DRIVES);
+            }
+            Command::FileRead(photo) => {
+                self.gone.remove(&photo);
+                let snapshot = &self.scene.snapshot;
+                let row = snapshot.photos.position(photo);
+                let folder = row.and_then(|row| snapshot.folder(snapshot.photos.folder[row]));
+                if folder.is_some_and(|folder| folder.offline) {
+                    self.drives_at = Instant::now();
+                }
             }
             Command::Lens(photo) => {
                 let work = Work::Lenses(vec![photo], true);
@@ -946,8 +962,23 @@ impl Coordinator {
                 let folder = row.and_then(|row| snapshot.folder(snapshot.photos.folder[row]));
                 let folder = folder.filter(|folder| !folder.offline).map(|f| f.id);
                 // Once only: the scan may find it where it cannot be read.
-                if let Some(folder) = folder.filter(|_| self.gone.insert(photo)) {
+                if let Some(folder) = folder.filter(|_| !self.gone.contains_key(&photo)) {
+                    let gone = Gone {
+                        tries: 0,
+                        until: Instant::now(),
+                    };
+                    self.gone.insert(photo, gone);
+                    let soon = Instant::now() + super::soon(super::DRIVE_INTERVAL);
+                    self.drives_at = self.drives_at.min(soon);
                     self.scan_at.insert(folder, Instant::now());
+                }
+            }
+            Command::LookAgainAt(folder) => {
+                let times = self.scanned_again.entry(folder).or_default();
+                *times += 1;
+                if *times <= super::SCANS_AGAIN {
+                    let wait = super::soon(super::DRIVE_INTERVAL) * (*times - 1);
+                    self.scan_at.insert(folder, Instant::now() + wait);
                 }
             }
             Command::FolderMoved(from, to) => self.folder_moved(&from, &to),

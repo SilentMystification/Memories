@@ -10,6 +10,7 @@ mod screenshot;
 mod span;
 mod system;
 mod trial;
+mod watch;
 mod window;
 
 use memories_log::{LevelFilter, Levels};

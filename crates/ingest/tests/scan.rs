@@ -126,6 +126,15 @@ fn unreadable_directories_keep_their_photos() {
     let records = known(&[file("a.jpg"), file("locked/b.jpg"), file("locked2/c.jpg")]);
     result.files = vec![file("a.jpg")];
     assert_eq!(compare(result, &records, &[]).gone, records[2..]);
+
+    // The same for a single file that the disk fails to say anything about.
+    let result = memories_ingest::Scan {
+        unreadable: vec!["a.jpg".into()],
+        files: vec![file("locked/b.jpg"), file("locked2/c.jpg")],
+        ..Default::default()
+    };
+    let changes = compare(result, &records, &[]);
+    assert!(changes.gone.is_empty() && !changes.offline);
 }
 
 #[test]

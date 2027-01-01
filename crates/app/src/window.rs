@@ -3,6 +3,7 @@
 use crate::awake::Work;
 use crate::span::{screen_name, screens, Span};
 use crate::system::SystemNotices;
+use crate::watch::{self, Watch};
 use crate::{messages, place, platform, trial};
 use memories_engine::{
     restore_backup, Album, Engine, EraseFaces, ExportFormat, FirstLook, FolderId, Frames,
@@ -67,6 +68,10 @@ enum UserEvent {
     Erased(Result<(), String>),
     /// The library can be opened there. With a message for the user.
     Moved(PathBuf, String),
+    /// The disk of this library has left or is back.
+    LibraryThere(PathBuf, bool),
+    /// Nothing uses the files of this library any more, which is not there.
+    LibraryClosed(PathBuf),
     /// Something for the user to know.
     Problem(String),
     /// The user has decided whether this app may see the photos.
@@ -282,6 +287,8 @@ struct Running {
     format: wgpu::TextureFormat,
     shared: Shared,
     library: Library,
+    /// While one is open or missed.
+    watch: Option<Watch>,
     system: SystemNotices,
     one_window: bool,
     /// Photos of the phone: not looked for yet, or waiting for the permission.
@@ -630,6 +637,7 @@ impl App {
         });
         let mut running = Running {
             proxy: self.proxy.clone(),
+            watch: None,
             asleep: opening.asleep,
             in_front: opening.in_front,
             measured: None,
@@ -651,6 +659,9 @@ impl App {
             running.shared.set_fonts(fonts);
         }
         running.remember_place();
+        if !running.library.busy {
+            running.watch_library(!running.library.missing);
+        }
         let (surface, config) = (opening.surface, opening.config);
         running.add(opening.window, surface, config, MAIN_VIEW, "Library");
         running.windows[0].dropped = opening.dropped;
@@ -936,6 +947,8 @@ impl Running {
     /// Shows another library, or none with [`Engine::idle`]. Returns the engine of the
     /// old one, which still has to be dropped, away from this thread.
     fn exchange(&mut self, engine: Engine) -> Engine {
+        // Its files may be moved or replaced now.
+        self.watch = None;
         let new = share(&self.gpu, engine, self.format, &self.library);
         let old = std::mem::replace(&mut self.shared, new);
         // Everything else belongs to the old one.
@@ -946,6 +959,8 @@ impl Running {
             viewer.allow_windows(!self.one_window);
             let title = "Library".into();
             (open.tabs, open.active) = (vec![Tab { title, viewer }], 0);
+            // Also in the background: the picture of a library that is gone must not stay.
+            open.wake();
         }
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
@@ -953,6 +968,36 @@ impl Running {
         });
         self.redraw_all();
         old.into_engine()
+    }
+
+    fn watch_library(&mut self, there: bool) {
+        // That of a phone is inside it. One that could not be made is only in memory.
+        if platform::ONE_WINDOW || there && !place::has_library(&self.library.folder) {
+            return;
+        }
+        let (folder, proxy) = (self.library.folder.clone(), self.proxy.clone());
+        let tell = move |there| {
+            let _ = proxy.send_event(UserEvent::LibraryThere(folder.clone(), there));
+        };
+        let folder = self.library.folder.clone();
+        self.watch = Some(Watch::new(folder, there, watch::INTERVAL, tell));
+    }
+
+    /// Closes the library, because nothing could be saved any more, and says so. It opens by
+    /// itself once its disk is back.
+    fn library_left(&mut self) {
+        let folder = self.library.folder.clone();
+        warn!("the library is gone: {}", folder.display());
+        self.library.missing = true;
+        let held = self.library.held.take();
+        let old = self.exchange(Engine::idle());
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            drop(old);
+            // Before it is taken again.
+            drop(held);
+            let _ = proxy.send_event(UserEvent::LibraryClosed(folder));
+        });
     }
 
     fn open_library(&mut self, folder: PathBuf) {
@@ -975,6 +1020,7 @@ impl Running {
             drop(before);
         });
         self.remember_place();
+        self.watch_library(true);
     }
 
     /// One that was open lately.
@@ -1866,6 +1912,23 @@ impl ApplicationHandler<UserEvent> for App {
                 running.open_library(folder);
                 running.say(text);
             }
+            UserEvent::LibraryThere(folder, there) if folder == running.library.folder => {
+                match there {
+                    true if running.library.missing => {
+                        info!("the library is back: {}", folder.display());
+                        running.open_library(folder);
+                        running.say("Your library is back".into());
+                    }
+                    false if !running.library.missing => running.library_left(),
+                    _ => {}
+                }
+            }
+            UserEvent::LibraryClosed(folder) => {
+                if running.library.missing && folder == running.library.folder {
+                    running.watch_library(false);
+                }
+            }
+            UserEvent::LibraryThere(..) => {}
             UserEvent::Answered if running.phone == Phone::Asked => {
                 running.find_phone_photos(false);
             }

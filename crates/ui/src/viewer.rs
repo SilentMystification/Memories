@@ -849,6 +849,11 @@ impl Viewer {
         index.is_some_and(|index| self.scene.photo_at(index) == Some(video))
     }
 
+    /// Its file may be back.
+    pub(crate) fn try_video_again(&mut self) {
+        self.screen.try_again();
+    }
+
     pub(crate) fn video_opened(&mut self, gpu: &memories_gpu::Gpu, video: PhotoId, opened: Opened) {
         self.screen.opened(gpu, video, opened);
     }

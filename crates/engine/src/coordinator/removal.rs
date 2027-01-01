@@ -17,7 +17,12 @@ impl Coordinator {
             };
             let path = folder.path.join(&file.path);
             let known = self.catalog.photo_path(file.photo);
-            if known.ok() != Some(path.clone()) || !was_moved(&path) {
+            // The place of a drive that is away can be there, but without anything in it.
+            let top = path.parent() == Some(&folder.path);
+            let empty =
+                || std::fs::read_dir(&folder.path).is_ok_and(|mut all| all.next().is_none());
+            let away = folder.offline || top && empty();
+            if known.ok() != Some(path.clone()) || away || !was_moved(&path) {
                 continue;
             }
             let photos = &snapshot.photos;

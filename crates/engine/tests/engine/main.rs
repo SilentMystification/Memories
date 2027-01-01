@@ -270,6 +270,7 @@ impl Ui {
                     Event::Stereo(..) => {}
                     Event::Stats(stats) => self.stats.push(*stats),
                     Event::Unreadable(photo) => self.unreadable.push(photo),
+                    Event::Readable(photos) => self.unreadable.retain(|own| !photos.contains(own)),
                     Event::Located(photo, path, has_raw) => {
                         self.located.insert(photo, path);
                         self.with_raw.extend(has_raw.then_some(photo));

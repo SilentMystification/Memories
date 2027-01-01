@@ -422,6 +422,14 @@ impl Shared {
     pub(crate) fn rescan(&mut self) {
         self.activity.asked();
         self.engine.rescan();
+        self.forget_failures();
+    }
+
+    /// What could not be read is asked for again.
+    fn forget_failures(&mut self) {
+        self.photos.forget_failures();
+        self.pairs.forget_failures();
+        self.want_again();
     }
 
     /// Looks for changes in all folders, without telling that it does.
@@ -1047,6 +1055,9 @@ impl Shared {
                         {
                             again |= self.photos.forget_substitutes();
                             self.pairs.forget_failures();
+                            windows
+                                .iter_mut()
+                                .for_each(|window| window.try_video_again());
                         }
                         self.activity.library(&scene.snapshot);
                         self.later_due |= old.later != scene.later;
@@ -1097,6 +1108,12 @@ impl Shared {
                     }
                 }
                 Event::Unreadable(photo) => self.photos.set_unreadable(photo),
+                Event::Readable(_) => {
+                    self.forget_failures();
+                    windows
+                        .iter_mut()
+                        .for_each(|window| window.try_video_again());
+                }
                 Event::Progress(progress) => self.progress = progress,
                 Event::Files(view, files) => {
                     let mut windows = windows.iter_mut();

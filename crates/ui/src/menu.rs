@@ -370,7 +370,7 @@ impl Menu {
         add(TRIPS, "Trips…", Choice::Trips(None));
         add(NEW_CATEGORY, "New category…", Choice::NewCategory);
         add(BACK_UP, "Back up the library now", Choice::BackUp);
-        add(RESCAN, "Look for new and changed files", Choice::Rescan);
+        add(RESCAN, "Refresh library", Choice::Rescan);
         add(DUPLICATES, "Find duplicates", Choice::FindDuplicates);
         add(CLEAN_UP, "Clean up…", Choice::CleanUp);
         Self {

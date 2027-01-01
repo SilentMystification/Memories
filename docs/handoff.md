@@ -313,7 +313,7 @@ Written 2026-12-25. Folders follow their disk to another drive letter or mount p
 
 - Tested with folders that stand for disks. Not tried with a real USB disk, on any system. The Windows code (`crates/engine/src/volumes/windows.rs`) has only a small test, which runs in CI.
 - Folders get their note when they are scanned while connected. One whose letter changed before that has to be found with "Find folder" once.
-- Connecting a disk is noticed at the next start or "Rescan", as before, or when a photo on it cannot be opened. Nothing looks for new disks in between.
+- Connecting a disk is noticed within some seconds while a folder is away. "Refresh library" looks at once. See "Drives that leave" in `docs/architecture.md`. Not tried with a real disk that is pulled out, and a library disk that is out for less than about six seconds is not noticed: then changes may fail to be saved, with a notice.
 - macOS has no code for it. There the mount point carries the name of the disk, which rarely changes.
 
 ## Debug overlay and a faster build: claude/debug-overlay

@@ -48,6 +48,9 @@ pub struct Scan {
     /// Relative directories that could not be read. Photos in them are not
     /// assumed to be gone. An empty string is the folder itself.
     pub unreadable: Vec<String>,
+    /// Something that was just listed could not be found. Its drive may have left for a moment,
+    /// so another scan has to tell what is there.
+    pub vanished: bool,
     /// How many pictures and videos there are of each type that cannot be shown.
     pub ignored: BTreeMap<String, usize>,
     /// PDF files, which only some people want among their photos.
@@ -117,9 +120,13 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
             break;
         }
         let entries = std::fs::read_dir(root.join(&directory));
-        let Ok(entries) = entries else {
-            out.unreadable.push(directory);
-            continue;
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(error) => {
+                out.vanished |= error.kind() == std::io::ErrorKind::NotFound;
+                out.unreadable.push(directory);
+                continue;
+            }
         };
         let mut photos = Vec::new();
         let mut raw: HashMap<String, Vec<RawFile>> = HashMap::new();
@@ -143,6 +150,7 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
                 format!("{directory}/{name}")
             };
             let Ok(kind) = entry.file_type() else {
+                out.unreadable.push(path);
                 continue;
             };
             if kind.is_dir() {
@@ -168,8 +176,19 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
                 continue;
             }
             // Follows a link to a file.
-            let Ok(info) = std::fs::metadata(entry.path()) else {
-                continue;
+            let info = match std::fs::metadata(entry.path()) {
+                Ok(info) => info,
+                Err(error) => {
+                    // A link that leads nowhere is there itself, but is no photo.
+                    let gone = error.kind() == std::io::ErrorKind::NotFound;
+                    if gone && std::fs::symlink_metadata(entry.path()).is_ok() {
+                        continue;
+                    }
+                    // This says nothing about whether the file is deleted.
+                    out.vanished |= gone;
+                    out.unreadable.push(path);
+                    continue;
+                }
             };
             // Reading a pipe or a device could wait forever.
             if !info.is_file() {
@@ -311,7 +330,7 @@ pub fn compare(scan: Scan, known: &[FileRecord], attached: &[(PhotoId, RawFile)]
     let unknown = |path: &str| {
         scan.unreadable.iter().any(|directory| {
             path.strip_prefix(directory.as_str())
-                .is_some_and(|rest| rest.starts_with('/'))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         })
     };
     out.gone = known

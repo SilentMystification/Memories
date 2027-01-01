@@ -658,6 +658,8 @@ pub enum Event {
     /// The wanted original cannot be read, and neither can any other file of the
     /// same picture. Keep showing the thumbnail.
     Unreadable(PhotoId),
+    /// Files of these could not be read, and can be now. Ask for their originals again.
+    Readable(Vec<PhotoId>),
     Progress(Progress),
     /// Answer to [`Engine::locate`], and whether there is a RAW file as well.
     Located(PhotoId, PathBuf, bool),

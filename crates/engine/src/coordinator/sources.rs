@@ -71,14 +71,29 @@ impl Coordinator {
         self.failed.retain(|photo| !of_folder(photo));
         let again = before - self.failed.len();
         self.progress.failed = self.progress.failed.saturating_sub(again);
-        self.gone.retain(|photo| !of_folder(photo));
+        self.gone.retain(|photo, _| !of_folder(photo));
+        self.scanned_again.remove(&folder);
         self.layout_needed |= again > 0;
+    }
+
+    /// These could not be read before, and seem to be there now.
+    pub(super) fn read_again(&mut self, photos: Vec<PhotoId>) {
+        for photo in &photos {
+            if self.failed.remove(photo) {
+                self.progress.failed = self.progress.failed.saturating_sub(1);
+                self.layout_needed = true;
+            }
+        }
+        if !photos.is_empty() {
+            self.events.send(Event::Readable(photos));
+        }
     }
 
     pub(super) fn folder_moved(&mut self, from: &Path, to: &Path) {
         // Files that could not be opened may be there now.
         self.failed.clear();
         self.gone.clear();
+        self.scanned_again.clear();
         // Another folder may have changed places with it.
         for folder in self.catalog.snapshot().folders.iter() {
             if folder.path == from {
@@ -350,6 +365,9 @@ impl Coordinator {
         self.failed.clear();
         self.checked.clear();
         self.gone.clear();
+        self.scanned_again.clear();
+        self.drives.clear();
+        self.drives_at = Instant::now();
         self.progress.failed = 0;
         self.absorb_inner_folders();
         for folder in self.catalog.snapshot().folders.iter() {

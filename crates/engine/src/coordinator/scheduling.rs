@@ -81,10 +81,35 @@ impl Coordinator {
             self.looks_due[0] &= !self.looking_for_cameras;
         }
         if self.misses_drives() && self.drives_at <= now {
-            self.drives_at = now + super::soon(DRIVE_INTERVAL);
-            self.looking_for_drives = self
-                .submit(Work::Drives, Priority::Maintenance, 0)
-                .is_some();
+            let interval = super::soon(DRIVE_INTERVAL);
+            let snapshot = &self.scene.snapshot;
+            let photos = &snapshot.photos;
+            // Of those that were deleted nobody waits for the file, and those of a drive that
+            // is away come back with it.
+            self.gone.retain(|photo, _| {
+                let row = photos.position(*photo);
+                row.is_some_and(|row| {
+                    let folder = snapshot.folder(photos.folder[row]);
+                    !photos.missing[row] && folder.is_some_and(|folder| !folder.offline)
+                })
+            });
+            let mut due = Vec::new();
+            for (photo, gone) in &mut self.gone {
+                if gone.until <= now && due.len() < RETRIES {
+                    due.push(*photo);
+                    // Each time later, because a damaged disk can fail for ever.
+                    let wait = interval * 2u32.pow(gone.tries.min(8));
+                    gone.until = now + wait.min(LONGEST_RETRY);
+                    gone.tries += 1;
+                }
+            }
+            let next = self.gone.values().map(|gone| gone.until).min();
+            self.drives_at = match snapshot.folders.iter().any(|folder| folder.offline) {
+                true => now + interval,
+                false => next.unwrap_or(now).max(now + interval),
+            };
+            let work = Work::Drives(due);
+            self.looking_for_drives = self.submit(work, Priority::Maintenance, 0).is_some();
             self.looks_due[1] &= !self.looking_for_drives;
         }
         if self.space_at <= now && !self.looking_at_space {

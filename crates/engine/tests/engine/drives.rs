@@ -353,3 +353,73 @@ fn a_file_on_a_drive_that_is_away_is_not_tried_first() {
     assert_eq!((shown.photo, shown.substitute), (photo, true));
     assert_eq!((shown.width, shown.height), (450, 300));
 }
+
+/// Systems show the place of a drive before its files can be read.
+#[test]
+fn a_drive_that_is_slow_to_start_returns_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    for i in 0..3 {
+        write_photo(&disks.at(&format!("E/DCIM/{i}.jpg")), i, 1 + i as u32);
+    }
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(3);
+    let offline = |ui: &Ui| ui.scene.snapshot.folders[0].offline;
+    for _ in 0..2 {
+        rename(&disks.at("E/DCIM"), &disks.at("E/away"));
+        ui.engine.rescan();
+        ui.until("it is away", |ui| offline(ui) && ui.progress.is_idle());
+        // The place is there, but nothing is in it. All that looks for it has ended.
+        fs::create_dir(disks.at("E/DCIM")).unwrap();
+        for _ in 0..5 {
+            ui.settle();
+        }
+        assert!(offline(&ui));
+        for i in 0..3 {
+            let name = format!("{i}.jpg");
+            rename(
+                &disks.at("E/away").join(&name),
+                &disks.at("E/DCIM").join(&name),
+            );
+        }
+        fs::remove_dir(disks.at("E/away")).unwrap();
+        ui.until("it is back", |ui| !offline(ui) && ui.progress.is_idle());
+        assert!((0..3).all(|i| !ui.scene.is_absent(i)));
+    }
+    assert!(ui.scene.snapshot.photos.missing.iter().all(|gone| !gone));
+}
+
+/// Whatever goes on at that moment: nothing is taken to be deleted or broken, and all of it is
+/// there in the end.
+#[test]
+fn a_drive_can_leave_at_any_moment() {
+    const PHOTOS: usize = 24;
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    for round in 0..40 {
+        let (here, away) = (format!("E/{round}"), format!("E/away-{round}"));
+        for i in 0..PHOTOS {
+            let number = round * PHOTOS + i;
+            write_tiny_photo(&disks.at(&format!("{here}/{i}.jpg")), number as u64);
+        }
+        ui.engine.add_folder(disks.at(&here));
+        // Later in each round, from before the first look until after the last thumbnail.
+        std::thread::sleep(std::time::Duration::from_micros(round as u64 * 300));
+        rename(&disks.at(&here), &disks.at(&away));
+        for _ in 0..round % 4 {
+            ui.settle();
+        }
+        rename(&disks.at(&away), &disks.at(&here));
+        let all = (round + 1) * PHOTOS;
+        ui.until("all is there", |ui| {
+            let photos = &ui.scene.snapshot.photos;
+            let (folders, here) = (&ui.scene.snapshot.folders, photos.missing.iter());
+            photos.id.len() == all
+                && here.filter(|gone| !**gone).count() == all
+                && folders.iter().all(|folder| !folder.offline)
+                && ui.progress.failed == 0
+                && ui.progress.thumbs_left == 0
+                && ui.progress.is_idle()
+        });
+    }
+}

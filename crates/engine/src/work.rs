@@ -179,7 +179,8 @@ pub(crate) enum Work {
     /// that is shown for them.
     Merge(PhotoId, Vec<PhotoId>),
     /// Whether the drives of missing folders are back.
-    Drives,
+    /// Whether missing drives are back, and whether these photos can be read again.
+    Drives(Vec<PhotoId>),
     /// Searches the folder of a photo, and all others that are missing.
     /// Faces, text in photos, and what photos show.
     Recognition(Recognition),
@@ -287,7 +288,7 @@ impl Work {
             Work::Bring(..) => "copy photos",
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
-            Work::Drives => "look for drives",
+            Work::Drives(_) => "look for drives",
             Work::Recognition(job) => job.name(),
             Work::FindCards => "look for graphics cards",
             Work::TryHeic(_) => "compare decoders",
@@ -865,10 +866,19 @@ impl Context {
                 let found = guarded(|| Some(search::examples(facts, &files, habits, seed)));
                 self.event(Event::Examples(Arc::new(found.unwrap_or_default())));
             }
-            Work::Drives => {
+            Work::Drives(photos) => {
                 let folders = self.catalog.snapshot().folders;
-                let seen = drives::look(&(self.volumes)(), &folders);
-                self.done(Command::DrivesSeen(seen));
+                let files = |folder| self.catalog.files(folder).unwrap_or_default();
+                let seen = drives::look(&(self.volumes)(), &folders, files);
+                let can_be_read = |photo: &PhotoId| {
+                    let path = self.catalog.photo_path(*photo).ok();
+                    let file = path.and_then(|path| memories_ingest::open(&path).ok());
+                    file.is_some_and(|mut file| {
+                        std::io::Read::read(&mut file, &mut [0; 1]).is_ok_and(|read| read == 1)
+                    })
+                };
+                let photos = photos.iter().copied().filter(can_be_read).collect();
+                self.done(Command::DrivesSeen(seen, photos));
             }
             Work::FindOriginal(photo) => {
                 let found = guarded(|| self.find_folders(*photo, &cancelled));
@@ -1144,6 +1154,10 @@ impl Context {
                         let path = self.catalog.photo_path(*photo).unwrap_or_default();
                         warn!("no thumbnail for {}", path.display());
                         self.done(Command::ThumbFailed(*photo));
+                        // Tried again once it is there.
+                        if memories_ingest::open(&path).is_err() {
+                            self.done(Command::FileGone(*photo));
+                        }
                     }
                 }
             }
@@ -1168,6 +1182,10 @@ impl Context {
                 }
                 match original {
                     Some(original) => {
+                        // Its folder may still count as away.
+                        if !original.substitute {
+                            self.done(Command::FileRead(*photo));
+                        }
                         let took = started.elapsed().as_secs_f32() * 1000.0;
                         let last = self.last_original.lock();
                         *last.unwrap_or_else(PoisonError::into_inner) =
@@ -1483,6 +1501,8 @@ impl Context {
                 if path.is_file() {
                     let condition = match guarded(read) {
                         Some(_) => Condition::Good,
+                        // Its drive has just left.
+                        None if !path.is_file() => continue,
                         None => Condition::Unreadable,
                     };
                     found.push((photo, condition));
@@ -1548,6 +1568,7 @@ fn album_scan(photos: &[AlbumPhoto]) -> Scan {
     Scan {
         files,
         unreadable: Vec::new(),
+        vanished: false,
         documents: Vec::new(),
         ignored: Default::default(),
     }

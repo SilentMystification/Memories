@@ -164,7 +164,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["F7"], "People, with Facial Recognition"),
             (&["F9"], "All groups"),
             (&["J"], "Trips"),
-            (&["Ctrl R"], "Look for new and changed files"),
+            (&["Ctrl R"], "Refresh library"),
             (&["Ctrl Tab"], "Next tab"),
             (&["Ctrl W"], "Close the tab"),
             (&["F3"], "Debug overlay"),

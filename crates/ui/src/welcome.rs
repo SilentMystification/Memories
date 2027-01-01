@@ -210,7 +210,7 @@ pub fn draw_absence(
             "Where is your library?",
             [
                 format!("It was in {}", path.display()),
-                "If it is on a disk that is not connected, connect it and try again. If you have moved the folder, find it.".into(),
+                "If it is on a disk that is not connected, connect it, and it opens by itself. If you have moved the folder, find it.".into(),
                 "It holds your groups, stars, tags and thumbnails. Your photos are not part of it.".into(),
             ],
             vec![

@@ -119,7 +119,6 @@ fn photo_of(work: &Work) -> Option<PhotoId> {
 fn answers(work: &Work, why: &str) -> Vec<Answer> {
     match work {
         Work::Sample(_)
-        | Work::Drives
         | Work::Cameras(_)
         | Work::Space(_)
         | Work::SaveProfile
@@ -130,6 +129,8 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         | Work::Compare(_)
         | Work::World
         | Work::Pins(..) => Vec::new(),
+        // A network drive that does not answer must not end the looks for all others.
+        Work::Drives(_) => vec![Tell(Command::DrivesStuck)],
         Work::Devices => vec![Show(Event::Devices(Vec::new()))],
         Work::ListFolder(folder) => vec![Show(Event::Folders(folder.clone(), Vec::new()))],
         Work::PhotosOf(view, _) => vec![Show(Event::PhotosOf(*view, Vec::new()))],

@@ -12,6 +12,10 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- When a drive returns, its photos show in full resolution again without a click. The text "is missing" goes away.
+- "Refresh library" in the settings looks for new, changed and returned files at once.
+- If the disk with your library leaves, Memories tells you. The library opens again when the disk returns.
+- If a drive leaves during an import, the import continues when the drive returns. No photo counts as deleted.
 - TIFF, WebP and GIF files are now in the library.
 - Animated GIF and WebP files play when you open them.
 - AVIF, JPEG XL, JPEG 2000 and Photoshop files are in the library too.

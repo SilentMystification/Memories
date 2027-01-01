@@ -1,5 +1,7 @@
 //! Finding the files of folders, and reading what is in them.
 
+use std::io::ErrorKind;
+
 use super::*;
 
 impl Context {
@@ -56,6 +58,19 @@ impl Context {
             }
             found
         };
+        // At once, because looking through a large drive takes minutes, and its photos can be
+        // opened during all of that.
+        if entry.offline && album.is_none() {
+            let mut there = drives::has_any(&entry.path, &known);
+            if let (false, Place::Moved(path)) = (there, locate(&(self.volumes)(), &entry)) {
+                there = drives::has_any(&path, &known) && self.follow(&mut entry, &path)?;
+            }
+            if there {
+                self.catalog.set_folder_offline(folder, false).wait()?;
+                entry.offline = false;
+                self.done(Command::FolderBack);
+            }
+        }
         let mut found = match &listed {
             Some(photos) => album_scan(photos),
             None => look(&entry),
@@ -89,11 +104,24 @@ impl Context {
                 };
             }
         }
+        // The drive can leave while it is looked through. What was not reached by then is not
+        // deleted.
+        if album.is_none() && !found.files.is_empty() && !drives::are_there(&entry.path, &found) {
+            found = Scan {
+                unreadable: vec![String::new()],
+                ..Default::default()
+            };
+        }
         let attached = self.catalog.raw_files(folder)?;
         let ignored = found.ignored.clone();
+        let vanished = found.vanished;
         let changes = compare(found, &known, &attached);
         if !changes.offline {
             self.done(Command::Ignored(folder, ignored));
+            // One that is away is looked for in any case.
+            if vanished {
+                self.done(Command::LookAgainAt(folder));
+            }
         }
         if changes.offline != entry.offline {
             self.catalog
@@ -281,6 +309,7 @@ impl Context {
         };
         let mut photos = Vec::with_capacity(files.len());
         let mut unreadable = Vec::new();
+        let vanished = std::cell::Cell::new(0);
         let mut moved = 0;
         // Identical files must not all claim the same photo.
         let mut claimed = HashSet::new();
@@ -306,7 +335,15 @@ impl Context {
                     continue;
                 }
                 let _scope = scope("metadata: read a file");
-                let read = || read_metadata(&root.join(&file.path)).ok();
+                let read = || match read_metadata(&root.join(&file.path)) {
+                    Ok(metadata) => Some(metadata),
+                    Err(error) => {
+                        // Not only that its contents are of no use.
+                        let gone = error.kind() == ErrorKind::NotFound;
+                        vanished.set(vanished.get() + gone as usize);
+                        None
+                    }
+                };
                 match guarded(read) {
                     Some(metadata) => photos.push(new_photo(file, metadata)),
                     None => {
@@ -321,8 +358,12 @@ impl Context {
             pending = self.relink(folder, links);
             moved += found - pending.len();
         }
-        let failed = files.len() - photos.len() - moved;
+        let failed = files.len() - photos.len() - moved - vanished.get();
         self.broken_since(folder, &unreadable);
+        // If its drive has left, they are found again when it returns.
+        if vanished.get() > 0 || unreadable.iter().any(|path| !root.join(path).exists()) {
+            self.done(Command::LookAgainAt(folder));
+        }
         match self.catalog.import_photos(folder, photos, batch).wait() {
             Ok(ids) => self.done(Command::Renewed(ids)),
             Err(error) => self.event(Event::Problem(error.to_string())),

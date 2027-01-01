@@ -942,6 +942,12 @@ impl Photos {
         self.unreadable.insert(photo);
     }
 
+    /// All that could not be read can be asked for again.
+    pub fn forget_failures(&mut self) {
+        self.unreadable.clear();
+        self.originals.retain(|_, sharp| !sharp.substitute);
+    }
+
     /// Longest side of the original on the GPU.
     pub fn originals(&self) -> Originals {
         let held = self.originals.values().map(Sharp::bytes);

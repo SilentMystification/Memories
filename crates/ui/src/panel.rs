@@ -1391,7 +1391,7 @@ impl Panel {
                     change = Some(Change::AddFolder);
                 }
                 let rescan = Rect::new(left + half + gap, y, half, target);
-                if ui.button(RESCAN, rescan, Some(Icon::Rescan), "Rescan", false) {
+                if ui.button(RESCAN, rescan, Some(Icon::Rescan), "Refresh library", false) {
                     change = Some(Change::Rescan);
                 }
                 y += target + gap;

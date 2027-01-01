@@ -10,8 +10,24 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-/// Whether the path of a folder leads somewhere, and where its drive is.
-pub(crate) type Seen = HashMap<FolderId, (bool, Option<PathBuf>)>;
+/// What was seen of the folders that are away.
+pub(crate) type Seen = HashMap<FolderId, Place>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// Its path leads somewhere.
+    exists: bool,
+    /// Where its drive is.
+    drive: Option<PathBuf>,
+    /// Files of it can be seen. Systems show the place of a drive before that.
+    pub ready: bool,
+}
+
+impl Place {
+    pub fn is_reachable(&self) -> bool {
+        self.exists || self.drive.is_some()
+    }
+}
 
 /// How the search for a missing original went.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,15 +47,53 @@ const DEEPEST: usize = 3;
 /// Files that are compared.
 const SAMPLE: usize = 24;
 
-pub(crate) fn look(volumes: &[Volume], folders: &[Folder]) -> Seen {
-    let place = |folder: &Folder| {
-        let known = folder.volume.as_ref()?;
-        let same = |volume: &&Volume| volume.id.as_ref() == Some(&known.id);
-        volumes.iter().find(same).map(|volume| volume.root.clone())
+/// `files` are those that are known of a folder.
+pub(crate) fn look(
+    volumes: &[Volume],
+    folders: &[Folder],
+    files: impl Fn(FolderId) -> Vec<FileRecord>,
+) -> Seen {
+    let look = |folder: &Folder| {
+        let known = folder.volume.as_ref();
+        let same = |volume: &&Volume| volume.id.as_ref() == known.map(|known| &known.id);
+        let drive = known.and_then(|_| volumes.iter().find(same));
+        let mut place = Place {
+            exists: folder.path.is_dir(),
+            drive: drive.map(|volume| volume.root.clone()),
+            ready: false,
+        };
+        if place.is_reachable() {
+            let files = files(folder.id);
+            let there = place.drive.as_ref().zip(known);
+            let there = there.map(|(root, known)| root.join(&known.path));
+            place.ready =
+                has_any(&folder.path, &files) || there.is_some_and(|there| has_any(&there, &files));
+        }
+        (folder.id, place)
     };
     let away = folders.iter().filter(|folder| folder.offline);
-    away.map(|folder| (folder.id, (folder.path.is_dir(), place(folder))))
-        .collect()
+    away.map(look).collect()
+}
+
+/// Whether any of the files that were just found is still there.
+pub(crate) fn are_there(place: &Path, found: &memories_ingest::Scan) -> bool {
+    let step = found.files.len().div_ceil(SAMPLE).max(1);
+    let mut some = found.files.iter().step_by(step);
+    some.any(|file| place.join(&file.path).exists())
+}
+
+/// Whether one of the known files is there, which is all that a scan needs as well. Not all of
+/// them are looked at.
+pub(crate) fn has_any(place: &Path, files: &[FileRecord]) -> bool {
+    let known: Vec<_> = files.iter().filter(|file| !file.missing).collect();
+    if known.is_empty() {
+        return fs::read_dir(place).is_ok();
+    }
+    let step = known.len().div_ceil(SAMPLE);
+    known.into_iter().step_by(step).any(|file| {
+        let info = fs::metadata(place.join(&file.path));
+        info.is_ok_and(|info| info.is_file() && info.len() == file.file_size)
+    })
 }
 
 /// Whether enough of the known files are there, with the same names and sizes.

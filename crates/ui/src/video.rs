@@ -327,6 +327,14 @@ impl Screen {
         Some(photo)
     }
 
+    /// A video that could not be opened is asked for once more.
+    pub fn try_again(&mut self) {
+        if self.error.is_some() {
+            (self.error, self.player, self.told) = (None, None, false);
+            (self.state, self.asked) = (VideoState::default(), false);
+        }
+    }
+
     pub fn index(&self) -> Option<usize> {
         self.subject.map(|(index, _)| index)
     }

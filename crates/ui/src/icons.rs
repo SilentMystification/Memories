@@ -94,7 +94,7 @@ impl Icon {
             Self::Settings => "Settings",
             Self::AddFolder => "Add a folder",
             Self::ShowAll => "Show all",
-            Self::Rescan => "Look for changes",
+            Self::Rescan => "Refresh library",
             Self::Close => "Close",
             Self::Check => "Yes",
             Self::Plus => "More",

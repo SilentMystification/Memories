@@ -199,6 +199,47 @@ fn a_missing_original_is_looked_for_from_the_menu() {
     assert!(!test.there(FIND_ORIGINAL));
 }
 
+/// Nobody asks for a scan, and the program may not even have seen that the drive left.
+#[test]
+fn a_photo_is_sharp_again_when_its_drive_returns() {
+    /// From panel.rs.
+    const REFRESH: u64 = 51;
+    let Some(mut test) = Test::with_files_and_pixels() else {
+        return;
+    };
+    let away = test.photos.with_extension("away");
+    for (i, noticed) in [true, false, false, true].into_iter().enumerate() {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        std::fs::rename(&test.photos, &away).unwrap();
+        // Not beside one that was open, because those are loaded as well.
+        let index = 2 * i;
+        test.open(index);
+        let photo = test.viewer.scene().photo_id(index);
+        if noticed {
+            test.until("it is away", |t| t.viewer.scene().is_absent(index));
+            test.rest();
+            assert_eq!(test.shared.original_opacity(photo, test.now), None);
+        }
+        std::fs::rename(&away, &test.photos).unwrap();
+        test.until_shown(index);
+        test.until("nothing is missing", |t| {
+            let scene = t.viewer.scene();
+            (0..scene.base.len()).all(|i| !scene.is_absent(i))
+        });
+    }
+    // The user can ask for it as well.
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    test.tap_control(Mouse, SETTINGS);
+    test.rest();
+    test.tap_control(Mouse, SETTINGS_TABS + 2);
+    test.rest();
+    test.tap_control(Mouse, REFRESH);
+    test.picture("refresh");
+    test.until("it has looked", |t| t.shared.progress().is_idle());
+}
+
 /// The original of a photo is shown as soon as any of its files can be read, whichever drive
 /// goes away or comes back.
 #[test]

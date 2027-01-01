@@ -85,6 +85,15 @@ const PARALLEL_EXPORTS: usize = 2;
 const CAMERA_INTERVAL: Duration = Duration::from_secs(3);
 /// Between two looks whether missing drives are back.
 const DRIVE_INTERVAL: Duration = Duration::from_secs(3);
+/// After a look that came to no end, because a drive did not answer.
+const STUCK_DRIVES: Duration = Duration::from_secs(60);
+/// Longest time until a photo that fails every time is tried again.
+const LONGEST_RETRY: Duration = Duration::from_secs(2 * 60);
+/// So many of those are looked at together.
+const RETRIES: usize = 256;
+/// So often a folder is scanned once more because something in it vanished. Windows lists
+/// files with some odd names, but never finds them.
+const SCANS_AGAIN: u32 = 5;
 /// Whether nothing is spread over time to leave the computer to others. For tests.
 pub(crate) static HURRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -94,6 +103,14 @@ fn soon(usual: Duration) -> Duration {
         false => usual,
     }
 }
+/// A photo whose file could not be read.
+struct Gone {
+    /// How often it was looked at since.
+    tries: u32,
+    /// Not tried again before.
+    until: Instant,
+}
+
 /// Slideshows that begin together.
 const MOST_SHOWS: usize = 16;
 
@@ -249,7 +266,11 @@ pub(crate) enum Command {
     SuggestSearches,
     Searched(String),
     ForgetSearches(Forget),
-    DrivesSeen(Seen),
+    DrivesSeen(Seen, Vec<PhotoId>),
+    /// The look for them has come to no end.
+    DrivesStuck,
+    /// A folder can be read again. What is in it is still looked through.
+    FolderBack,
     /// Looks what is known about the lens of a photo, for the editor.
     Lens(PhotoId),
     /// Corrects what the lenses of these photos did.
@@ -389,6 +410,10 @@ pub(crate) enum Command {
     DamageFound,
     /// The file of this photo could not be opened.
     FileGone(PhotoId),
+    /// Files of this folder were there, and are not any more.
+    LookAgainAt(FolderId),
+    /// The file of a photo itself was read.
+    FileRead(PhotoId),
     /// Photos left to compare.
     Comparing(usize),
     /// `None` if the search failed or was cancelled.
@@ -722,7 +747,9 @@ struct Coordinator {
     /// Photos not to be checked, and not to be looked for, a second time before
     /// the next full scan.
     checked: HashSet<PhotoId>,
-    gone: HashSet<PhotoId>,
+    gone: HashMap<PhotoId, Gone>,
+    /// How often folders were scanned once more because something in them vanished.
+    scanned_again: HashMap<FolderId, u32>,
 
     wanted: HashMap<(PhotoId, Source), Want>,
     loading: HashMap<(PhotoId, Source), Loading>,
@@ -1047,7 +1074,8 @@ pub(crate) fn run(
         to_check: VecDeque::new(),
         checking: false,
         checked: HashSet::new(),
-        gone: HashSet::new(),
+        gone: HashMap::new(),
+        scanned_again: HashMap::new(),
         wanted: HashMap::new(),
         loading: HashMap::new(),
         answered: HashSet::new(),
@@ -1403,7 +1431,8 @@ impl Coordinator {
     fn misses_drives(&self) -> bool {
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
         let snapshot = &self.scene.snapshot;
-        !phone && !self.looking_for_drives && snapshot.folders.iter().any(|f| f.offline)
+        let away = || snapshot.folders.iter().any(|f| f.offline);
+        !phone && !self.looking_for_drives && (!self.gone.is_empty() || away())
     }
 
     fn cameras_found(&mut self, found: Vec<(Camera, Option<usize>)>) {

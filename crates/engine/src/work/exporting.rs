@@ -79,6 +79,10 @@ impl Context {
                 .any(|jpeg| ending == *jpeg)
                 && known.edit(photo).is_none()
             {
+                if !path.is_file() {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    problem = Some(format!("{name}: it cannot be opened"));
+                }
                 own.push(path);
                 continue;
             }
