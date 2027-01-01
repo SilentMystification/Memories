@@ -39,7 +39,7 @@ They skip, and say so, when there is no GPU. `MEMORIES_REQUIRE_GPU=1` makes that
 GitHub builds every push: see `releasing.md`. The builds are not signed, so Windows and macOS warn when they are opened. To move to a newer Rust, change `rust-toolchain.toml`.
 
 ### Without waiting for the tests
-On your own computer: `cargo build --profile quick -p memories-app`, then start `target/quick/memories`. This is optimized like a release, but without optimization across crates. Do not measure speed with it.
+On your own computer: `packaging/quick.sh` (or `cargo build --profile quick -p memories-app`), then start `target/quick/memories`. This is optimized like a release, but without optimization across crates. Do not measure speed with it.
 
 | On 4 cloud cores, Linux | `quick` | `--release` |
 |---|---|---|

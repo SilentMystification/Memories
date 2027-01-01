@@ -4,7 +4,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 
 ## Commands
 - New machine: `docs/building.md`. State of the work and what is unverified: `docs/handoff.md`. Decisions of the user: `memory.md`. Words to use on the screen and in documents: `docs/terms.md`. Shelved ideas, and what is agreed next: `docs/shelf.md`
-- **Fast build to try something: `cargo run --profile quick -p memories-app`.** Optimized, and again after an edit in seconds. Building never runs tests. Use `--release` only to measure speed or to publish
+- **Fast build to try something: `packaging/quick.sh`**, which makes `target/quick/memories`. It finds `cargo` by itself, and if the program is open, it waits until the user closes it. Run it in the background. Optimized, and again after an edit in seconds. Building never runs tests. Use `--release` only to measure speed or to publish
 - **Alpha, beta, release: `docs/releasing.md`.** Every push is built as an alpha. A push to `beta/...` publishes a pre-release: do that without asking when something is worth trying. Only the user merges a pull request from `beta/...` into `main` or pushes there, which publishes the release; tests have to pass for that, and for nothing else
 - Build and run checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `packaging/test.sh` (all tests side by side, under a minute; `packaging/test.sh viewer engine` only these)
 - Run the app, look at the UI without a window, edit shaders live: see `docs/development.md`

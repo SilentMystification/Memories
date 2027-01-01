@@ -7,7 +7,7 @@ Nothing has to be configured, and no keys are needed. The first build downloads 
 ## Which build
 | For | Do this | Tests | Result |
 |---|---|---|---|
-| Trying a change on your computer | `cargo run --profile quick -p memories-app` | none | `target/quick/memories` |
+| Trying a change on your computer | `packaging/quick.sh`, or `cargo run --profile quick -p memories-app` | none | `target/quick/memories` |
 | Errors with details, live shaders | `cargo run -p memories-app` | none | `target/debug/memories` |
 | Measuring speed | `cargo run --release -p memories-app` | none | `target/release/memories` |
 | Alpha, built by GitHub | push to any branch | none | "Artifacts" of the run, for a week |
