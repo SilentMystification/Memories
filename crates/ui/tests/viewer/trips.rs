@@ -294,9 +294,14 @@ fn a_trip_is_told_on_the_map() {
         });
         // It goes on by itself.
         test.step = 0.2;
-        test.until("the second stop", |t| {
-            t.viewer.told() == Some((1, photos[1]))
-        });
+        // Counted in frames, because a slow computer draws only few of them in any time.
+        let mut frames = 0;
+        while test.viewer.told() == Some((0, photos[0])) {
+            test.frame();
+            frames += 1;
+            assert!(frames < 300, "a minute without the next photo");
+        }
+        assert_eq!(test.viewer.told(), Some((1, photos[1])));
         test.tap_control(kind, PLAY);
         test.step = 1.0 / 60.0;
         test.rest();
