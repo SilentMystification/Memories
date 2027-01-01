@@ -93,7 +93,7 @@ fn wait_for_news() {
 /// Nothing takes that long, however slow or busy the computer is. Only to end a test that hangs,
 /// and to say where.
 const HANGS: Duration = Duration::from_secs(match option_env!("CI") {
-    Some(_) => 300,
+    Some(_) => 600,
     None => 50,
 });
 /// With all work done, what a test waits for does not come any more. Only a video still goes on,

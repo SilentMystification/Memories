@@ -21,22 +21,9 @@ fn people_are_named_confirmed_and_denied() {
     });
 }
 
-pub(crate) fn name_people(kind: PointerKind) {
-    use memories_engine::{face_model, FACE_MODELS};
+/// Six photos of three people, and a model that tells them apart by their colors.
+fn with_faces() -> Option<Test> {
     use memories_faces::sample::Colors;
-    const FACES: u64 = 1734;
-    const FACE_MODEL: u64 = 1769;
-    const FORGET_FACES: u64 = 1662;
-    const PEOPLE: u64 = 1768;
-    const CLOSE: u64 = 5003;
-    const BACK: u64 = 1901;
-    const TABS: u64 = 1902;
-    const NAME: u64 = 1906;
-    const YES: u64 = 1907;
-    const NO: u64 = 1908;
-    const IGNORE: u64 = 1909;
-    const LEAVE_OUT: u64 = 1910;
-    const TILES: u64 = 2000;
     let write = |photos: &Path| {
         let (red, green) = (|n: u8| [200 + n, 0, 0], |n: u8| [0, 200 + n, 0]);
         let blue = |n: u8| [0, 0, 200 + n];
@@ -57,7 +44,25 @@ pub(crate) fn name_people(kind: PointerKind) {
             Arc::new(|_, _, _| Ok((Box::new(Colors), Box::new(Colors))));
         Engine::with_faces(dir.join("data"), GpuImport::Off, models, waker())
     };
-    let Some(mut test) = Test::with_photos(SIZE, 6, write, start) else {
+    Test::with_photos(SIZE, 6, write, start)
+}
+
+pub(crate) fn name_people(kind: PointerKind) {
+    use memories_engine::{face_model, FACE_MODELS};
+    const FACES: u64 = 1734;
+    const FACE_MODEL: u64 = 1769;
+    const FORGET_FACES: u64 = 1662;
+    const PEOPLE: u64 = 1768;
+    const CLOSE: u64 = 5003;
+    const BACK: u64 = 1901;
+    const TABS: u64 = 1902;
+    const NAME: u64 = 1906;
+    const YES: u64 = 1907;
+    const NO: u64 = 1908;
+    const IGNORE: u64 = 1909;
+    const LEAVE_OUT: u64 = 1910;
+    const TILES: u64 = 2000;
+    let Some(mut test) = with_faces() else {
         return;
     };
     assert_eq!(
@@ -142,7 +147,6 @@ pub(crate) fn name_people(kind: PointerKind) {
     test.input(Input::Key(Key::Undo));
     test.until("undone", |t| photos(t, "Ruby") == 4);
     test.rest();
-    years_of_ruby(&mut test, kind);
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert!(!test.there(BACK), "everyone");
@@ -225,13 +229,52 @@ pub(crate) fn name_people(kind: PointerKind) {
     assert!(!test.viewer.has_question());
 }
 
-/// The page of a person is open, and is so again afterwards. There are four photos.
-fn years_of_ruby(test: &mut Test, kind: PointerKind) {
+/// Beside the test above, because both together take minutes on a slow computer.
+#[test]
+fn a_person_is_shown_year_by_year() {
+    BY_TOUCH.into_iter().for_each(show_years);
+}
+
+fn show_years(kind: PointerKind) {
+    const PEOPLE: u64 = 1768;
+    const NAME: u64 = 1906;
     const YEARS: u64 = 1917;
     const BACK: u64 = 1901;
+    const TABS: u64 = 1902;
     const TILES: u64 = 2000;
     const PERSON: u64 = 4327;
     const DAY: i64 = 86_400;
+    let Some(mut test) = with_faces() else {
+        return;
+    };
+    let test = &mut test;
+    test.tap_control(kind, SETTINGS);
+    test.rest();
+    test.tap_control(kind, SETTINGS_TABS + 2);
+    test.rest();
+    test.tap_control(kind, PEOPLE);
+    test.until("the faces", |t| {
+        t.viewer.scene().snapshot.photos.faces.len() == 11
+    });
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.tap_control(kind, PERSON);
+    test.until("the groups", |t| t.there(TILES + 2));
+    test.tap_control(kind, TILES);
+    test.rest();
+    test.tap_control(kind, NAME);
+    test.write("Ruby");
+    test.input(Input::Key(Key::Enter));
+    test.until("Ruby", |t| {
+        let ruby = t.viewer.scene().snapshot.fields.person("Ruby");
+        ruby.is_some_and(|ruby| ruby.photos.len() == 4)
+    });
+    test.rest();
+    // From those without a name to those with one.
+    test.tap_control(kind, TABS);
+    test.rest();
+    test.tap_control(kind, TILES);
+    test.rest();
     let open = |t: &Test| t.there(YEARS);
     assert!(!open(test), "without dates there are no years");
     let scene = test.viewer.scene();
