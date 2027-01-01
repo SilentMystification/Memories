@@ -16,6 +16,7 @@ You can now see your photos in a calendar, by year, month, week or day. You can 
 - Animated GIF and WebP files play when you open them.
 - AVIF, JPEG XL, JPEG 2000 and Photoshop files are in the library too.
 - RAW files of Leica, GoPro, Kodak, Minolta, Sigma, Mamiya, Phase One and older Canon cameras are in the library.
+- "Story on the map" shows a trip as a route, with its photos in the order of time.
 - "Clean up…" in the settings lists blurred photos, screenshots, large videos and duplicates. It removes nothing.
 - Memories can suggest the best shot of a burst: the sharpest one without closed eyes. You decide.
 - A Live Photo and its short video are one photo now. Open it and push the space bar to play the video.

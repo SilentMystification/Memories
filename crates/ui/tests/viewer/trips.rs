@@ -259,3 +259,69 @@ fn a_trip_is_put_together_lying_and_standing() {
         test.shared.dismiss_notices();
     }
 }
+
+/// The way of a trip on the map, one photo after the other.
+#[test]
+fn a_trip_is_told_on_the_map() {
+    const STORY: u64 = 4415;
+    const NEXT: u64 = 4413;
+    const PLAY: u64 = 4412;
+    let Some(mut test) = Test::with_files_and_pixels() else {
+        return;
+    };
+    let way = [[41.9, 12.5], [43.77, 11.25], [45.44, 12.33], [45.46, 9.19]];
+    test.add_places(&way);
+    let scene = test.viewer.scene();
+    let placed = (0..scene.base.len()).filter(|i| scene.has_location(*i));
+    let mut photos: Vec<_> = placed.map(|i| scene.photo_id(i)).collect();
+    let columns = &scene.snapshot.photos;
+    photos.sort_by_key(|photo| columns.taken[columns.position(*photo).unwrap()]);
+    test.shared.add_to_trip(photos.clone(), "Italy");
+    test.until("the trip", |t| t.trip().is_some());
+    test.shared.dismiss_notices();
+    let value = test.trip().unwrap().0;
+    for (kind, size) in [(Mouse, [800.0, 600.0]), (Touch, [420.0, 600.0])] {
+        test.viewer.resize(size, 1.0);
+        test.input(Input::Key(Key::Trips));
+        test.rest();
+        if test.there(ROWS + value as u64) {
+            test.tap_control(kind, ROWS + value as u64);
+            test.rest();
+        }
+        test.tap_control(kind, STORY);
+        test.until("the first stop", |t| {
+            t.viewer.told() == Some((0, photos[0]))
+        });
+        // It goes on by itself.
+        test.step = 0.2;
+        test.until("the second stop", |t| {
+            t.viewer.told() == Some((1, photos[1]))
+        });
+        test.tap_control(kind, PLAY);
+        test.step = 1.0 / 60.0;
+        test.rest();
+        test.picture(&format!("story-{}", size[0]));
+        let now = test.viewer.told();
+        test.tap_control(kind, NEXT);
+        assert_eq!(test.viewer.told(), Some((2, photos[2])), "after {now:?}");
+        test.input(Input::Key(Key::Right));
+        test.input(Input::Key(Key::Right));
+        assert_eq!(test.viewer.told().unwrap().0, 0, "from the start again");
+        test.input(Input::Key(Key::Left));
+        assert_eq!(test.viewer.told().unwrap().0, 0, "there is nothing before");
+        // Escape leads back to the trip, and a photo to the large view.
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+        assert!(test.there(STORY) && test.viewer.told().is_none());
+        test.tap_control(kind, STORY);
+        test.input(Input::Key(Key::Enter));
+        test.rest();
+        let opened = test
+            .viewer
+            .focused()
+            .map(|i| test.viewer.scene().photo_id(i));
+        assert_eq!(opened, Some(photos[0]));
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+}

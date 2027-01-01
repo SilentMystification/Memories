@@ -624,6 +624,11 @@ impl Shared {
         self.engine.tell(photos, telling);
     }
     #[doc(hidden)]
+    pub fn add_to_trip(&self, photos: Vec<PhotoId>, name: &str) {
+        self.engine.add_to_trip(photos, name);
+    }
+
+    #[doc(hidden)]
     pub fn set_trip(&self, group: u32, trip: memories_engine::Trip) {
         self.engine.set_trip(group, Some(trip));
     }

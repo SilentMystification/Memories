@@ -17,6 +17,9 @@ use memories_gpu::{wgpu, Gpu};
 use std::ops::Range;
 use std::sync::Arc;
 
+mod story;
+use story::{Story, PACE};
+
 const CLOSE: Id = crate::widgets::Id(4400);
 const ALL: Id = crate::widgets::Id(4401);
 const CLOSER: Id = crate::widgets::Id(4402);
@@ -197,6 +200,8 @@ pub enum Act {
     /// Photos with the name of their place.
     Show(Vec<PhotoId>, String),
     Slides(Vec<PhotoId>),
+    /// One photo in the large view.
+    Open(PhotoId),
 }
 
 struct Chosen {
@@ -237,6 +242,10 @@ pub struct Atlas {
     /// The pictures of the pins.
     pub places: Vec<Place>,
     chosen: Option<Chosen>,
+    /// A trip is shown instead of all photos.
+    story: Option<Story>,
+    /// The photos of the story with their opacity.
+    pub slides: Vec<(Place, f32)>,
 }
 
 fades!(Atlas);
@@ -259,6 +268,8 @@ impl Atlas {
             shown: Vec::new(),
             places: Vec::new(),
             chosen: None,
+            story: None,
+            slides: Vec::new(),
         };
         out.zoom = out.farthest();
         out
@@ -290,7 +301,8 @@ impl Atlas {
             return false;
         }
         self.asked = Some(scene.clone());
-        true
+        self.read_story(scene);
+        self.story.is_none()
     }
 
     pub fn located(&mut self, pins: Arc<Pins>) {
@@ -477,6 +489,7 @@ impl Atlas {
     /// Returns whether something moves.
     pub fn update(&mut self, seconds: f64, moves: bool) -> bool {
         let mut busy = self.fade.update(seconds);
+        self.tell(seconds);
         if self.covers() {
             self.arrived = (self.arrived + seconds / ARRIVING).min(1.0);
             busy |= self.arrived < 1.0;
@@ -485,7 +498,8 @@ impl Atlas {
             // The size changes evenly for the eye, and the place that stays under the pointer
             // does so on the way too.
             let share = if moves {
-                1.0 - (-seconds * 11.0).exp()
+                let pace = if self.story.is_some() { PACE } else { 11.0 };
+                1.0 - (-seconds * pace).exp()
             } else {
                 1.0
             };
@@ -531,6 +545,12 @@ impl Atlas {
     pub fn arrange(&mut self) {
         self.shown.clear();
         self.places.clear();
+        if self.story.is_some() {
+            if let Some(scene) = self.asked.clone() {
+                self.arrange_story(&scene);
+            }
+            return;
+        }
         let Some((pins, scene)) = self.pins.clone().zip(self.asked.clone()) else {
             return;
         };
@@ -651,6 +671,12 @@ impl Atlas {
     }
 
     pub fn tap(&mut self, at: Point) {
+        if self.story.is_some() {
+            if let Some(stop) = self.stop_at(at) {
+                self.go_to(stop, 0);
+            }
+            return;
+        }
         match self.pin_at(at) {
             Some(index) => self.choose(index),
             None => self.chosen = None,
@@ -659,6 +685,9 @@ impl Atlas {
 
     /// Closer to a pin, or to where nothing is.
     pub fn double_tap(&mut self, at: Point) {
+        if self.story.is_some() {
+            return self.zoom_to(at, 3.0);
+        }
         match self.pin_at(at) {
             Some(index) => {
                 self.choose(index);
@@ -672,6 +701,9 @@ impl Atlas {
 
     /// Another pin, from left to right.
     pub fn turn(&mut self, forward: bool) {
+        if self.story.is_some() {
+            return self.step(forward);
+        }
         let mut order: Vec<usize> = (0..self.shown.len()).collect();
         let x = |i: &usize| self.shown[*i].pin.at[0];
         order.sort_by(|a, b| x(a).total_cmp(&x(b)));
@@ -704,12 +736,18 @@ impl Atlas {
     }
 
     pub fn show_all(&mut self) {
-        let all = self.fitting(None);
+        let all = match self.story.is_some() {
+            true => self.view_of(0..usize::MAX),
+            false => self.fitting(None),
+        };
         self.fly(all.or(Some(([0.5, 0.42], 0.0))));
     }
 
     /// What Enter does.
     pub fn enter(&self) -> Option<Act> {
+        if let Some((_, photo)) = self.told() {
+            return Some(Act::Open(photo));
+        }
         let chosen = self.chosen.as_ref()?;
         Some(Act::Show(chosen.photos.clone(), chosen.title.clone()))
     }
@@ -814,6 +852,7 @@ impl Atlas {
                 ui.label(&city.name, x + 7.0 * s, y, width + s, 12.0, 0.75 * shown);
             }
         }
+        self.draw_way(ui);
     }
 
     /// Frames and numbers of the pins, and everything else that is above the photos.
@@ -880,9 +919,9 @@ impl Atlas {
         );
 
         // With a finger or a mouse without a wheel.
-        let card = self.chosen.is_some();
+        let card = self.chosen.is_some() || self.story.is_some();
         let below = inside.y + inside.h - margin - target;
-        let wide = inside.w > (CARD + 2.0 * (TARGET + 3.0 * MARGIN)) * s;
+        let wide = self.story.is_none() && inside.w > (CARD + 2.0 * (TARGET + 3.0 * MARGIN)) * s;
         if !card || wide {
             if ui.called("Zoom out").icon_button(
                 AWAY,
@@ -900,7 +939,9 @@ impl Atlas {
         if self.width() < 0.25 && (!card || wide) {
             self.draw_scale(ui, [inside.x + margin, inside.y + inside.h - margin]);
         }
-        if card {
+        if self.story.is_some() {
+            act = self.draw_story(ui).or(act);
+        } else if card {
             act = self.draw_card(ui, inside, world).or(act);
         }
         ui.shapes.effect(Effect::NONE);
@@ -910,6 +951,7 @@ impl Atlas {
     fn draw_title(&self, ui: &mut Widgets, area: Rect, world: Option<&World>) {
         let s = ui.scale;
         let (title, note) = match (&self.pins, world) {
+            _ if self.story.is_some() => self.story_title().unwrap_or_default(),
             (Some(pins), Some(_)) if pins.photos.is_empty() => (
                 "No photo here has a location".to_owned(),
                 "Phones and some cameras save where a photo was taken".to_owned(),

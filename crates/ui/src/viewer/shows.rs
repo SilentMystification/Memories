@@ -56,9 +56,9 @@ impl Viewer {
 
     /// A slideshow runs, so the screen must stay on.
     pub fn keeps_awake(&self) -> bool {
-        self.show
-            .as_ref()
-            .is_some_and(|show| show.is_open() && !show.paused)
+        let story = self.atlas.as_ref().is_some_and(Atlas::is_playing);
+        let show = self.show.as_ref();
+        story || show.is_some_and(|show| show.is_open() && !show.paused)
     }
 
     /// The mouse would only be in the way.

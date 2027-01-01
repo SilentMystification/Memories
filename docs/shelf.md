@@ -42,7 +42,7 @@ The user agreed to these on 2026-12-31. They are not shelved.
 4. ~~**Live Photos**~~: done on 2027-01-01, by name, time and length. Not done: the videos that Google and Samsung phones put inside of a JPEG file.
 5. ~~**Best photo of a burst**~~: done on 2027-01-01, as a suggestion in the menu of a burst. Not tried with real bursts.
 6. ~~**Cleanup page**~~: done on 2027-01-01. Photos blurred by a movement in only one direction are often not found.
-7. **Trip story**: a trip as a route on the map, with its photos in order of time.
+7. ~~**Trip story**~~: done on 2027-01-01. Possible later: small pictures at each stop, and a video file of the story.
 
 ## Offered, no answer yet
 

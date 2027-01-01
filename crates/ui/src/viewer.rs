@@ -1889,7 +1889,8 @@ impl Viewer {
         // The cursor of the picker blinks.
         // The next photo of a slideshow comes by time.
         let waiting = self.picker.is_some() || self.show.is_some() || self.typing.is_some();
-        let waiting = waiting || wanted;
+        // So does that of a story on the map.
+        let waiting = waiting || wanted || self.atlas.as_ref().is_some_and(Atlas::is_playing);
         // Zoomed out by hand: it is one of many again, and only selected.
         if !self.is_single()
             && !(grid && !self.gestures.is_active())
@@ -2125,9 +2126,18 @@ impl Viewer {
         let atlas = self.atlas.as_ref().filter(covering).filter(|_| !showing);
         if let Some(atlas) = atlas {
             let max = shared.preferences.settings.max_thumb;
-            plan = shared.photos.plan_at(&shared.gpu, &atlas.places, max, now);
-            let shown = atlas.arrived();
-            plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
+            plan = match atlas.trip() {
+                Some(_) => {
+                    shared
+                        .photos
+                        .plan_slides(&shared.gpu, &atlas.slides, &self.loading, max, now)
+                }
+                None => shared.photos.plan_at(&shared.gpu, &atlas.places, max, now),
+            };
+            if atlas.trip().is_none() {
+                let shown = atlas.arrived();
+                plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
+            }
         }
         let on_map = atlas.is_some();
         let covering = |sorter: &&Sorter| sorter.covers() && shared.absence.is_none();

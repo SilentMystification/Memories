@@ -50,6 +50,7 @@ mod second_disk;
 mod side_files;
 mod stats;
 mod stereo;
+mod story;
 mod things;
 mod timeline;
 mod tiny;
@@ -132,6 +133,7 @@ pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::Example;
 pub use second_disk::{Alone, Checked, Copied, SecondDisk};
 pub use side_files::{SideFiles, SideFilesUndone};
+pub use story::{story, Stop};
 pub use write_times::{TimesRestored, TimesWritten};
 
 /// Which of the searches to forget: those of this long, up to now.

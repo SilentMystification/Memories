@@ -156,6 +156,7 @@ impl Viewer {
                 own.close();
                 self.search_for_group(shared, value, false);
             }
+            trips::Act::Story(value) => self.open_story(shared, value),
             trips::Act::View(photos, title) => {
                 let view = View {
                     title,
@@ -540,6 +541,28 @@ impl Viewer {
         shared.want_world();
     }
 
+    /// Shows the way of a trip on the map, with its photos in the order of time.
+    fn open_story(&mut self, shared: &mut Shared, value: u32) {
+        let seconds = shared.preferences.slides.seconds;
+        let window = (self.size, self.scale);
+        match Atlas::of_trip(&self.scene, value, seconds, window) {
+            Some(atlas) => {
+                self.make_room();
+                if let Some(own) = &mut self.trips {
+                    own.close();
+                }
+                self.atlas = Some(atlas);
+                shared.want_world();
+            }
+            None => self.show_message("No photo of this trip has a place and a date".into()),
+        }
+    }
+
+    /// For tests: the stop of a trip that is shown on the map, and its photo.
+    pub fn told(&self) -> Option<(usize, PhotoId)> {
+        self.atlas.as_ref()?.told()
+    }
+
     pub(super) fn open_map_at_photo(&mut self, shared: &mut Shared) {
         let photo = self.subject().map(|index| self.scene.photo_id(index));
         self.open_map(shared, photo);
@@ -574,10 +597,21 @@ impl Viewer {
     pub(super) fn map_act(&mut self, shared: &mut Shared, act: atlas::Act) {
         match act {
             atlas::Act::Close => {
+                let trip = self.atlas.as_ref().and_then(Atlas::trip);
                 if let Some(atlas) = &mut self.atlas {
                     atlas.close();
                 }
                 self.interaction.focus = None;
+                // Back to where it came from.
+                if trip.is_some() {
+                    self.open_trips(shared, trip);
+                }
+            }
+            atlas::Act::Open(photo) => {
+                if let Some(atlas) = &mut self.atlas {
+                    atlas.close();
+                }
+                self.jump_to(shared, photo);
             }
             atlas::Act::Show(photos, title) => {
                 let view = View {
@@ -610,6 +644,7 @@ impl Viewer {
             },
             _ => {
                 match key {
+                    Key::Space => atlas.play(),
                     Key::Left | Key::Right => atlas.turn(key == Key::Right),
                     Key::Up => atlas.glide(0.0, -step),
                     Key::Down => atlas.glide(0.0, step),

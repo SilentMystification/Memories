@@ -20,6 +20,7 @@ pub const CLOSE: Id = crate::widgets::Id(6500);
 pub const BACK: Id = crate::widgets::Id(6501);
 pub const NEW: Id = crate::widgets::Id(6502);
 pub const PHOTOS: Id = crate::widgets::Id(6503);
+pub const STORY: Id = crate::widgets::Id(4415);
 const RENAME: Id = crate::widgets::Id(6504);
 pub const NO_TRIP: Id = crate::widgets::Id(6505);
 /// The photos of the trip, and those beside it.
@@ -66,6 +67,8 @@ pub enum Act {
     New,
     /// Shows all photos of the trip.
     Show(u32),
+    /// Shows its way on the map, with the photos in the order of time.
+    Story(u32),
     /// Shows these.
     View(Vec<PhotoId>, String),
     Rename(u32),
@@ -531,6 +534,7 @@ impl TripsView {
         let top = body.start(list.y);
         let buttons = vec![
             (PHOTOS, "Show its photos".into(), true, Act::Show(value)),
+            (STORY, "Story on the map".into(), false, Act::Story(value)),
             (RENAME, "Rename…".into(), false, Act::Rename(value)),
             (NO_TRIP, "Not a trip".into(), false, Act::Set(value, None)),
         ];
