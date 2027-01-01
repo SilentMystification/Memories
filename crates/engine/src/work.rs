@@ -49,6 +49,7 @@ use memories_codec::image::{self, Health, Rgba};
 use memories_codec::jpeg::{cpu, entropy, Header};
 use memories_codec::{mpo, raw};
 use memories_core::{Edit, FolderId, PhotoId, ThumbSize};
+use memories_faults::{Fault, Journal, Kind};
 use memories_ingest::{
     compare, is_video, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
 };
@@ -98,6 +99,10 @@ impl Events {
 fn note(event: &Event) {
     match event {
         Event::Fatal(text) => error!("{text}"),
+        Event::Stopped => error!("the library stopped because of an error"),
+        Event::LibraryDamaged(way) => warn!("the way back: {way:?}"),
+        Event::LeftOut(files) => warn!("left out, because the program ended twice: {files:?}"),
+        Event::Careful(true) => warn!("the work in the background waits after too many ends"),
         Event::Problem(text) | Event::Warning(text) | Event::Critical(text) => warn!("{text}"),
         Event::Importer(text) => info!("{text}"),
         Event::About(news, _) => note(news),
@@ -147,6 +152,10 @@ pub(crate) type Kept = (Slots, Arc<Places>);
 /// Milliseconds the last original took, and its size.
 pub(crate) type LastOriginal = Arc<Mutex<Option<(f32, u32, u32)>>>;
 
+/// Why a file is not opened that has ended the program twice.
+pub(crate) const LEFT_OUT: &str = "Memories ended two times while it read this file. Use Refresh \
+                                   library in the settings to try it again";
+
 pub(crate) enum Work {
     /// Measures for the debug overlay.
     Sample(Arc<Mutex<Option<Sampler>>>),
@@ -154,6 +163,12 @@ pub(crate) enum Work {
     SaveProfile,
     /// Also into this folder. `true` if the user has asked for it.
     BackUp(Option<PathBuf>, bool),
+    /// Whether the disk of this folder has space again.
+    Room(PathBuf),
+    /// Reads all of the catalog.
+    CheckLibrary,
+    /// The best backup of a library that is damaged.
+    FindWayBack,
     /// `true` if the user has just added it.
     Scan(FolderId, [bool; 2], Batch),
     Metadata(FolderId, Vec<FoundFile>, Batch),
@@ -281,6 +296,9 @@ impl Work {
             Work::Sample(_) => "measure the computer",
             Work::SaveProfile => "save the recording",
             Work::BackUp(..) | Work::BackUpForMerges(_) => "backup",
+            Work::Room(_) => "look for space",
+            Work::CheckLibrary => "check the library",
+            Work::FindWayBack => "find a good backup",
             Work::Scan(..) => "scan a folder",
             Work::Metadata(..) => "read metadata",
             Work::Plan(..) => "plan an import",
@@ -383,6 +401,19 @@ pub(crate) struct Outbox {
 }
 
 impl Outbox {
+    /// The same about a file beside the library, which can be made again.
+    pub fn beside(&self, fault: impl Into<Fault>) {
+        let fault = fault.into();
+        match fault.kind {
+            Kind::Full => self.fault(fault),
+            _ => self.event(Event::Problem(fault.to_string())),
+        }
+    }
+
+    /// A failure of the library itself. What is done about it is decided in one place.
+    pub fn fault(&self, fault: impl Into<Fault>) {
+        self.done(Command::Fault(fault.into()));
+    }
     pub fn done(&self, command: Command) {
         memories_scheduler::alive();
         if memories_scheduler::is_given_up() {
@@ -406,12 +437,14 @@ impl Outbox {
 
 /// A panic in what is run counts as nothing found.
 fn guarded<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(None)
+    memories_faults::attempt("a part of a job", run)
 }
 
 pub(crate) struct Context {
     /// The folder of the library.
     pub library: PathBuf,
+    /// Which files are open, should the program not survive one.
+    pub journal: Arc<Journal>,
     pub catalog: Arc<Catalog>,
     pub reader: Reader,
     /// Which photos are blurred, as far as it was looked at since the start.
@@ -556,7 +589,7 @@ impl Context {
                 let catalog = self.library.join(backup::CATALOG);
                 match backup::back_up(&catalog, &folder, backup::Reason::Merge) {
                     Ok(_) => {
-                        backup::tidy(&folder);
+                        backup::tidy(&folder, backup::begun(&catalog));
                         self.event(Event::Backups(backup::backups(&folder), false));
                         self.done(Command::ChangeMerges(steps.clone()));
                     }
@@ -569,13 +602,28 @@ impl Context {
             Work::BackUp(second, asked) => {
                 let made = self.back_up(second.as_deref());
                 if let Err(error) = &made {
-                    let text = format!("The backup has failed: {error}");
-                    self.event(Event::Critical(text));
+                    match error.kind {
+                        // That is told on its own.
+                        Kind::Full | Kind::Damaged => self.out.fault(error.clone()),
+                        _ => {
+                            let text = format!("The backup has failed: {error}");
+                            self.event(Event::Critical(text));
+                        }
+                    }
                 } else {
                     let all = backup::backups(&self.library.join(BACKUPS));
                     self.event(Event::Backups(all, *asked));
                 }
                 self.done(Command::BackedUp(made.is_ok()));
+            }
+            Work::Room(folder) => self.done(Command::Room(gather::has_room(folder))),
+            Work::CheckLibrary => match backup::check(&self.library.join(backup::CATALOG)) {
+                Ok(()) => self.done(Command::LibraryGood),
+                Err(error) => self.out.fault(error),
+            },
+            Work::FindWayBack => {
+                let way = backup::way_back(&self.library, &self.library.join(BACKUPS));
+                self.event(Event::LibraryDamaged(way));
             }
             Work::SaveProfile => {
                 let saved = memories_profile::collect().save_into(&self.library.join(PROFILES));
@@ -702,11 +750,15 @@ impl Context {
                 }
             }
             Work::Export(photo, how) => {
-                if let Ok(path) = self.catalog.photo_path(*photo) {
-                    self.begins(&path);
-                }
+                let path = self.catalog.photo_path(*photo).ok();
+                let inside = path.as_deref().map(|path| {
+                    self.begins(path);
+                    self.journal.enter("export", path)
+                });
                 let result = if cancelled() {
                     Err("it was stopped".into())
+                } else if matches!(inside, Some(None)) {
+                    Err(LEFT_OUT.into())
                 } else {
                     // Whatever is wrong with one photo, the others follow.
                     let result = guarded(|| Some(self.export(*photo, how)));
@@ -751,7 +803,7 @@ impl Context {
                         }
                         // Before the folder is looked at again.
                         if let Err(error) = self.catalog.came_from(from).wait() {
-                            self.event(Event::Problem(error.to_string()));
+                            self.out.fault(error);
                         }
                         if *how == Bring::Camera && brought.failed == 0 {
                             self.note_copied(shot);
@@ -837,7 +889,7 @@ impl Context {
                         None => Ok(()),
                     });
                     if let Err(error) = stored {
-                        self.event(Event::Problem(error.to_string()));
+                        self.out.fault(error);
                     }
                     if !found.suspects.is_empty() {
                         self.done(Command::Suspects(found.suspects));
@@ -899,8 +951,8 @@ impl Context {
                 self.done(Command::LensesFound(found.collect()));
             }
             Work::Merge(photo, series) => {
-                let made = std::panic::AssertUnwindSafe(|| self.merge(*photo, series, &cancelled));
-                let made = std::panic::catch_unwind(made);
+                let made = || self.merge(*photo, series, &cancelled);
+                let made = memories_faults::catch("a merge", made);
                 let made = made.unwrap_or_else(|_| Err("a photo cannot be read".into()));
                 self.done(Command::Merged(*photo, made));
             }
@@ -1107,6 +1159,7 @@ impl Context {
                 let made = guarded(|| {
                     let path = self.catalog.photo_path(*photo).ok()?;
                     self.begins(&path);
+                    let _inside = self.journal.enter("thumbnail", &path)?;
                     if let Some((album, id)) = album::find(&self.album, &path) {
                         let store = self.album_thumbnail(target, album, &id)?;
                         return Some(Made::Finished(store));
@@ -1227,9 +1280,9 @@ impl Context {
                 let look = |photo: &PhotoId| {
                     memories_scheduler::alive();
                     let path = self.catalog.photo_path(*photo).ok();
-                    let file = path
-                        .filter(|_| !cancelled())
-                        .and_then(|path| read_once(&path))?;
+                    let path = path.filter(|_| !cancelled())?;
+                    let _inside = self.journal.enter("best shot", &path)?;
+                    let file = read_once(&path)?;
                     let image = decode(&file, best_shot::LONGEST)?.image;
                     best_shot::look(&image, finder)
                 };
@@ -1331,13 +1384,21 @@ impl Context {
             Work::OpenVideo(video, file) => {
                 let events = self.out.events.lock();
                 let waker = events.unwrap_or_else(PoisonError::into_inner).waker.clone();
-                let opened = match self.catalog.photo_path(*file) {
+                let path = self.catalog.photo_path(*file);
+                let inside = path.as_ref().ok();
+                let inside = inside.map(|path| self.journal.enter("play", path));
+                let opened = match path {
+                    Ok(_) if matches!(inside, Some(None)) => video::Opened::Failed(LEFT_OUT.into()),
                     Ok(path) if !is_video_file(&path) => {
                         video::open_picture(&path, move || waker())
                     }
                     Ok(path) => video::open(&path, move || waker()),
                     Err(error) => video::Opened::Failed(error.to_string()),
                 };
+                if let (video::Opened::Here(player, _), Some(inside)) = (&opened, inside) {
+                    // It is open for as long as somebody watches it.
+                    player.keep(Box::new(inside));
+                }
                 self.event(Event::Video(*video, opened));
             }
             Work::Plain(photo, px) => {
@@ -1444,7 +1505,7 @@ impl Context {
         if let Err(error) = backup::back_up(&catalog, &folder, backup::Reason::Upgrade) {
             return Update::Failed(format!("the backup before it has failed: {error}"));
         }
-        backup::tidy(&folder);
+        backup::tidy(&folder, backup::begun(&catalog));
         self.event(Event::Backups(backup::backups(&folder), false));
         let mut told = -1.0;
         let mut progress = |bytes: u64| {
@@ -1462,13 +1523,13 @@ impl Context {
         }
     }
 
-    fn back_up(&self, second: Option<&Path>) -> Result<(), String> {
+    fn back_up(&self, second: Option<&Path>) -> Result<(), Fault> {
         let folder = self.library.join(BACKUPS);
         let catalog = self.library.join(backup::CATALOG);
-        let made = backup::back_up(&catalog, &folder, backup::Reason::Usual);
-        let made = made.map_err(|error| error.to_string())?;
+        let made = backup::back_up(&catalog, &folder, backup::Reason::Usual)?;
         info!("backup {}", made.display());
-        backup::tidy(&folder);
+        let begun = backup::begun(&catalog);
+        backup::tidy(&folder, begun);
         let Some(second) = second else {
             return Ok(());
         };
@@ -1481,9 +1542,11 @@ impl Context {
         if let Err(error) = copied {
             let _ = std::fs::remove_file(&part);
             let place = second.display();
-            return Err(format!("nothing could be written to {place}: {error}"));
+            let text = format!("nothing could be written to {place}: {error}");
+            // Another disk than that of the library.
+            return Err(Fault::new(Kind::Other, text));
         }
-        backup::tidy(second);
+        backup::tidy(second, begun);
         Ok(())
     }
 
@@ -1495,6 +1558,12 @@ impl Context {
                 break;
             }
             let path = self.catalog.photo_path(photo).ok();
+            let inside = path
+                .as_deref()
+                .map(|path| self.journal.enter("check", path));
+            if matches!(inside, Some(None)) {
+                continue;
+            }
             if let Some(path) = path.as_deref().filter(|path| is_video_file(path)) {
                 // Decoding all of it would take far too long.
                 let read = || read_metadata(path).ok();
@@ -1617,7 +1686,6 @@ pub(crate) fn store(
     catalog: &Catalog,
     jobs: Vec<Job<Store>>,
     commands: &Mutex<Sender<Command>>,
-    events: &Mutex<Events>,
 ) {
     let _scope = scope("store thumbnails").of(jobs.len());
     let mut db = db.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1638,9 +1706,33 @@ pub(crate) fn store(
     });
     let hashed = catalog.set_hashes(hashes.collect());
     let described = catalog.set_fingerprints(prints.collect());
+    let send = |all: Vec<Command>| {
+        if memories_scheduler::is_given_up() {
+            return;
+        }
+        let commands = commands.lock().unwrap_or_else(PoisonError::into_inner);
+        for command in all {
+            let _ = commands.send(command);
+        }
+    };
+    // A full disk says nothing about these photos.
+    let failed = |fault: Fault| {
+        let answer = match fault.kind {
+            Kind::Full | Kind::Damaged => Command::ThumbWaits,
+            _ => Command::ThumbFailed,
+        };
+        let photos = photos.iter().copied().map(answer);
+        std::iter::once(Command::Fault(fault))
+            .chain(photos)
+            .collect()
+    };
     if let Err(error) = hashed.wait().and(described.wait()) {
-        let events = events.lock().unwrap_or_else(PoisonError::into_inner);
-        events.send(Event::Problem(error.to_string()));
+        match Fault::from(error) {
+            fault if matches!(fault.kind, Kind::Full | Kind::Damaged) => {
+                return send(failed(fault));
+            }
+            fault => send(vec![Command::Fault(fault)]),
+        }
     }
     let mut result = Ok(());
     for job in &jobs {
@@ -1652,24 +1744,10 @@ pub(crate) fn store(
         result = result.and(put);
     }
     let result = result.and(db.commit());
-    let stored = match result {
-        Ok(()) => photos.into_iter().map(Command::ThumbStored).collect(),
-        Err(error) => {
-            let events = events.lock().unwrap_or_else(PoisonError::into_inner);
-            events.send(Event::Problem(error.to_string()));
-            photos
-                .into_iter()
-                .map(Command::ThumbFailed)
-                .collect::<Vec<_>>()
-        }
-    };
-    if memories_scheduler::is_given_up() {
-        return;
-    }
-    let commands = commands.lock().unwrap_or_else(PoisonError::into_inner);
-    for command in stored {
-        let _ = commands.send(command);
-    }
+    send(match result {
+        Ok(()) => photos.iter().copied().map(Command::ThumbStored).collect(),
+        Err(error) => failed(error.into()),
+    });
 }
 
 /// Whether photos of `into`, or of a folder around it, are known and that folder is gone.

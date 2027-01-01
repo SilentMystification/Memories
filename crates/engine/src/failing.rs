@@ -95,6 +95,9 @@ fn deed(work: &Work) -> &'static str {
         Work::Layout { .. } => "arrange the photos",
         Work::Lightroom(..) => "read a catalog of Lightroom",
         Work::BackUp(..) | Work::BackUpForMerges(_) => "make a backup",
+        Work::Room(_) => "look at the free space",
+        Work::CheckLibrary => "check the library",
+        Work::FindWayBack => "find a backup that is good",
         Work::Export(..) => "export a photo",
         Work::Pins(..) => "find the places of photos",
         Work::Metadata(..) => "read what files say about their photos",
@@ -121,6 +124,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         Work::Sample(_)
         | Work::Cameras(_)
         | Work::Space(_)
+        | Work::CheckLibrary
         | Work::SaveProfile
         | Work::ClearUp(..)
         | Work::FindCards
@@ -151,6 +155,8 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         ],
         Work::BackUpForMerges(_) => vec![Show(Event::MergesRefused(why.into()))],
         Work::BackUp(..) => vec![Tell(Command::BackedUp(false))],
+        Work::Room(_) => vec![Tell(Command::Room(false))],
+        Work::FindWayBack => vec![Show(Event::LibraryDamaged(None))],
         // Nothing in it is marked as missing by this.
         Work::Scan(folder, ..) => vec![Tell(Command::Scanned {
             folder: *folder,
@@ -249,6 +255,8 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
 fn give_up(work: &Work) -> Duration {
     match work {
         Work::BackUp(..)
+        | Work::CheckLibrary
+        | Work::FindWayBack
         | Work::BackUpForMerges(_)
         | Work::Lightroom(..)
         | Work::Duplicates(..)

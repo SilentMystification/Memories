@@ -265,7 +265,12 @@ fn claimed(folder: PathBuf, missing: bool, usual: Option<PathBuf>) -> window::Li
 
 /// Runs the app. Ends the process if that fails.
 pub fn main() {
-    if let Err(message) = run() {
+    let ended = memories_faults::catch("the program", run).unwrap_or_else(|fault| {
+        Err(format!(
+            "Memories has to stop because of an error. What you changed is saved. {fault}"
+        ))
+    });
+    if let Err(message) = ended {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         platform::explain(&message);
         memories_log::last_words(&message);

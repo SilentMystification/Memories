@@ -163,14 +163,26 @@ impl Viewer {
         if let Some(absence) = &shared.absence {
             // There is nothing else to do without a library.
             let inside = Rect::new(left, top, w - left - right, h - top - below);
+            if matches!(absence, Absence::Damaged(_, true)) {
+                // Its photos are still there, and would be behind the text.
+                let [red, green, blue, _] = ui.theme.outside;
+                let window = Rect::new(0.0, 0.0, w, h);
+                ui.shapes.rounded(window, 0.0, [red, green, blue, 1.0]);
+            }
             let start = {
                 let news = self.message.as_ref().map(|(text, _)| text.as_str());
                 let usual = shared.place.is_some();
                 welcome::draw_absence(&mut ui, inside, absence, news, usual, &shared.recent)
             };
             ui.finish();
+            let mend = match &shared.absence {
+                Some(Absence::Damaged(Some(way), _)) => Some(way.backup.path.clone()),
+                _ => None,
+            };
             if start == Some(Start::Close) {
-                shared.set_absence(Some(Absence::Closed));
+                // A damaged one is still there.
+                let damaged = matches!(shared.absence, Some(Absence::Damaged(..)));
+                shared.set_absence((!damaged).then_some(Absence::Closed));
             }
             let recent = |i: usize| shared.recent.get(i).cloned();
             self.actions.extend(start.and_then(|start| match start {
@@ -179,6 +191,9 @@ impl Viewer {
                 Start::Open => Some(Action::OpenLibrary { new_window: false }),
                 Start::Again => Some(Action::FindPlace),
                 Start::New => Some(Action::NewPlace),
+                Start::Mend => mend.clone().map(Action::Restore),
+                Start::Backup => Some(Action::PickBackup),
+                Start::Anew => Some(Action::BeginAnew),
                 _ => None,
             }));
             return;
@@ -467,7 +482,15 @@ impl Viewer {
                 Some(Start::Open) => {
                     self.actions.push(Action::OpenLibrary { new_window: false });
                 }
-                Some(Start::Again | Start::New | Start::Close | Start::Recent(_)) => {}
+                Some(
+                    Start::Mend
+                    | Start::Backup
+                    | Start::Anew
+                    | Start::Again
+                    | Start::New
+                    | Start::Close
+                    | Start::Recent(_),
+                ) => {}
             }
         }
 

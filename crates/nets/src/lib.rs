@@ -15,7 +15,7 @@ use onnx::Graph;
 use plan::Plan;
 use std::collections::HashMap;
 use std::fmt;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use std::sync::{Mutex, PoisonError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,8 +87,9 @@ impl Net {
         shape: [usize; 3],
         values: &[f32],
     ) -> Result<Vec<Vec<f32>>, Error> {
-        let run = AssertUnwindSafe(|| self.run_with(ready, shape, values));
-        catch_unwind(run).unwrap_or_else(|_| Err(error("the graphics card failed")))
+        let run = || self.run_with(ready, shape, values);
+        memories_faults::catch("a model on the graphics card", run)
+            .unwrap_or_else(|_| Err(error("the graphics card failed")))
     }
 
     fn run_with(

@@ -184,7 +184,7 @@ impl Coordinator {
         }
     }
 
-    pub(super) fn give(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
+    pub(super) fn give(&mut self, photos: Vec<PhotoId>, field: &str, value: &str) {
         if !photos.is_empty() {
             if let Err(error) = self.catalog.assign(photos, field, value).wait() {
                 self.unsaved(error);

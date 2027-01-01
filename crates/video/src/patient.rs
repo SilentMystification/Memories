@@ -2,7 +2,6 @@
 //! of its own, and whoever wants the result waits only so long. A thread that is stuck cannot
 //! be ended, so it is left alone, and its place stays taken: if all are, nothing more is begun.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -113,7 +112,7 @@ impl<const N: usize> Places<N> {
             // Given back last, after the result was sent.
             let place = place;
             let send = send;
-            if let Ok(made) = catch_unwind(AssertUnwindSafe(|| work(place.kind))) {
+            if let Ok(made) = memories_faults::catch("a picture of a video", || work(place.kind)) {
                 let _ = send.send(made);
             }
         });

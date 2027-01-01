@@ -316,7 +316,7 @@ impl Recognizer {
         });
         let kept = self.desk.put(&reader, photo.photo, photo.source_key, lines);
         if let Err(error) = kept {
-            self.out.event(Event::Problem(error.to_string()));
+            self.out.beside(error);
         }
         Some(())
     }

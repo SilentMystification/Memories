@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+memories-faults.workspace = true
 blake3.workspace = true
 memories-catalog.workspace = true
 memories-cluster.workspace = true

@@ -1656,6 +1656,7 @@ dependencies = [
  "jni",
  "memories-codec",
  "memories-engine",
+ "memories-faults",
  "memories-gpu",
  "memories-log",
  "memories-profile",
@@ -1680,6 +1681,7 @@ name = "memories-catalog"
 version = "0.4.0"
 dependencies = [
  "memories-core",
+ "memories-faults",
  "memories-log",
  "memories-profile",
  "memories-testkit",
@@ -1744,6 +1746,7 @@ dependencies = [
  "memories-core",
  "memories-duplicates",
  "memories-faces",
+ "memories-faults",
  "memories-gpu",
  "memories-ingest",
  "memories-lenses",
@@ -1777,6 +1780,14 @@ dependencies = [
  "memories-nets",
  "rten",
  "rten-tensor",
+]
+
+[[package]]
+name = "memories-faults"
+version = "0.4.0"
+dependencies = [
+ "memories-log",
+ "tempfile",
 ]
 
 [[package]]
@@ -1838,6 +1849,7 @@ name = "memories-nets"
 version = "0.4.0"
 dependencies = [
  "memories-core",
+ "memories-faults",
  "memories-gpu",
  "memories-log",
  "memories-scheduler",
@@ -1892,6 +1904,7 @@ name = "memories-scheduler"
 version = "0.4.0"
 dependencies = [
  "memories-core",
+ "memories-faults",
 ]
 
 [[package]]
@@ -1908,6 +1921,7 @@ version = "0.4.0"
 dependencies = [
  "crc32fast",
  "memories-core",
+ "memories-faults",
  "memories-log",
  "memories-profile",
  "memories-testkit",
@@ -1924,6 +1938,7 @@ dependencies = [
  "memories-core",
  "memories-engine",
  "memories-faces",
+ "memories-faults",
  "memories-gpu",
  "memories-lightroom",
  "memories-log",
@@ -1944,6 +1959,7 @@ name = "memories-video"
 version = "0.4.0"
 dependencies = [
  "memories-core",
+ "memories-faults",
  "memories-log",
  "memories-testkit",
  "ndk-sys",

@@ -116,7 +116,18 @@ impl Coordinator {
                 self.sources_changed();
             }
             Command::LightroomRead(all) => self.lightroom_read(all),
-            Command::Rescan => self.rescan(),
+            Command::Rescan => {
+                self.forgive();
+                self.rescan();
+            }
+            Command::Fault(fault) => self.fault(fault),
+            Command::Room(found) => self.room(found),
+            Command::LibraryGood => self.library_is_good(),
+            Command::PretendFull(full) => self.pretend_full(full),
+            Command::Behind(behind) => self.journal.set_behind(behind),
+            Command::ThumbWaits(photo) => {
+                self.making.remove(&photo);
+            }
             Command::FindDuplicates => {
                 (self.show_found, self.search_wide) = (true, true);
                 // One that runs already may have missed the latest photos.
@@ -180,7 +191,7 @@ impl Coordinator {
             Command::TellSame([a, b], same) => {
                 let before = self.catalog.snapshot().photos.told_same(a, b);
                 if let Err(error) = self.catalog.tell_same(a, b, same).wait() {
-                    self.events.send(Event::Problem(error.to_string()));
+                    self.fault(error);
                 }
                 self.layout_needed = true;
                 if before != same && (before == Some(true) || same == Some(true)) {

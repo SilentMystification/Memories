@@ -159,7 +159,7 @@ pub use travel::{
 };
 pub use video::Opened;
 
-pub use memories_catalog::backup::{Backup, Reason};
+pub use memories_catalog::backup::{Backup, Reason, WayBack};
 
 /// What is known about a new version of the program.
 #[derive(Clone, Debug, PartialEq)]
@@ -191,8 +191,20 @@ pub fn restore_backup(library: &Path, backup: &Path) -> Result<(), String> {
     let _alone = _alone.map_err(|error| error.to_string())?;
     let folder = library.join(BACKUPS);
     let done = memories_catalog::backup::restore(library, &folder, backup);
-    memories_catalog::backup::tidy(&folder);
+    let begun = memories_catalog::backup::begun(&library.join(memories_catalog::backup::CATALOG));
+    memories_catalog::backup::tidy(&folder, begun);
     done.map_err(|error| error.to_string())
+}
+
+/// Begins a new library in the place of a damaged or lost one, which must be closed. Takes too
+/// long for the thread of the user interface. Everything that is left of the old one is kept.
+pub fn begin_anew(library: &Path) -> Result<(), String> {
+    memories_catalog::backup::begin_anew(library).map_err(|error| error.to_string())
+}
+
+/// The program ends, though something may hang. That is no failure of the files that are open.
+pub fn end_in_order() {
+    coordinator::end_in_order();
 }
 
 /// Folder for recordings of the speed, inside that of the library.
@@ -764,6 +776,20 @@ pub enum Event {
     Problem(String),
     /// The library cannot be opened. No more events follow.
     Fatal(String),
+    /// An error in the engine has ended it. It can be opened again. No more events follow.
+    Stopped,
+    /// The library is damaged or lost, and how it can be had back. Nothing can be saved, and
+    /// nothing runs in the background any more. See [`begin_anew`] and [`restore_backup`].
+    LibraryDamaged(Option<WayBack>),
+    /// The disk of the library is full, and how full it is. Work in the background waits.
+    /// `None` when it goes on.
+    NoRoom(Option<LowSpace>),
+    /// The program has ended several times soon after its start. Work in the background waits
+    /// until [`Engine::rescan`]. `false` when it goes on.
+    Careful(bool),
+    /// These files are not opened any more, because the program ended twice while it did.
+    /// [`Engine::rescan`] tries them again.
+    LeftOut(Vec<PathBuf>),
 }
 
 impl Event {
@@ -833,6 +859,18 @@ impl Engine {
     #[doc(hidden)]
     pub fn pretend_held(&self, held: bool) {
         self.send(Command::PretendHeld(held));
+    }
+
+    /// For tests: as if the disk of the library were full.
+    #[doc(hidden)]
+    pub fn pretend_full(&self, full: bool) {
+        self.send(Command::PretendFull(full));
+    }
+
+    /// Nobody can see the program now, on a phone. The system may end it then, which is no
+    /// failure.
+    pub fn set_behind(&self, behind: bool) {
+        self.send(Command::Behind(behind));
     }
 
     /// One without a library. It does nothing and has no news.
@@ -1006,12 +1044,9 @@ impl Engine {
             .spawn(move || {
                 let events = work::Events { sender, waker };
                 let told = events.clone();
-                let run = std::panic::AssertUnwindSafe(|| {
-                    coordinator::run(data_dir, gpus, own, inbox, events, shared, outside);
-                });
-                if std::panic::catch_unwind(run).is_err() {
-                    let text = "The library stopped because of an error. Please start again";
-                    told.send(Event::Fatal(text.into()));
+                let run = || coordinator::run(data_dir, gpus, own, inbox, events, shared, outside);
+                if memories_faults::catch("the library", run).is_err() {
+                    told.send(Event::Stopped);
                 }
             })
             .expect("the OS can start a thread");

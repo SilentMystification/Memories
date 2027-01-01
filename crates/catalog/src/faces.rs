@@ -350,6 +350,10 @@ impl FaceNumbers {
 
     /// Numbers of another model are thrown away, because they cannot be compared.
     pub fn open(path: &Path, model: &str) -> Result<Self, Error> {
+        crate::or_anew(path, || Self::open_file(path, model))
+    }
+
+    fn open_file(path: &Path, model: &str) -> Result<Self, Error> {
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;

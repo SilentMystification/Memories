@@ -10,6 +10,7 @@ mod lightroom;
 mod pictures;
 mod prune;
 mod searching;
+mod trouble;
 
 use memories_codec::image::Image;
 use memories_engine::{
@@ -116,6 +117,11 @@ struct Ui {
     backups: Vec<Backup>,
     shortage: Shortage,
     on_this_day: Vec<usize>,
+    ways_back: Vec<Option<memories_engine::WayBack>>,
+    /// The disk of the library was full, or has space again.
+    no_room: Vec<bool>,
+    careful: bool,
+    left_out: Vec<PathBuf>,
     plain: Vec<Option<Box<memories_engine::Original>>>,
     cameras: Vec<(memories_engine::Camera, usize)>,
     /// The last answer to a look for devices.
@@ -196,6 +202,10 @@ impl Ui {
             shortage: Shortage::None,
             backups: Vec::new(),
             on_this_day: Vec::new(),
+            ways_back: Vec::new(),
+            no_room: Vec::new(),
+            careful: false,
+            left_out: Vec::new(),
             old_dates: [0; 2],
             ignored: Vec::new(),
             side_files: Vec::new(),
@@ -296,6 +306,11 @@ impl Ui {
                         self.problems.push(message)
                     }
                     Event::Done(number) => self.done = number,
+                    Event::Stopped => panic!("the engine has ended"),
+                    Event::LibraryDamaged(way) => self.ways_back.push(way),
+                    Event::NoRoom(disk) => self.no_room.push(disk.is_some()),
+                    Event::Careful(careful) => self.careful = careful,
+                    Event::LeftOut(files) => self.left_out.extend(files),
                     Event::Critical(message) => self.critical.push(message),
                     Event::Damaged(count) => self.damaged.push(count),
                     // For the folder chooser of the UI.
@@ -309,7 +324,8 @@ impl Ui {
                 return;
             }
             let waited = start.elapsed() < HANGS;
-            assert!(waited, "timed out: {what}; {:?}", self.progress);
+            let known = (&self.problems, &self.critical, &self.ways_back);
+            assert!(waited, "timed out: {what}; {:?}; {known:?}", self.progress);
             let _ = self.woken.recv_timeout(Duration::from_millis(50));
         }
     }

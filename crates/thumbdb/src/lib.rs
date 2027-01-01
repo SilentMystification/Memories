@@ -60,6 +60,18 @@ impl std::error::Error for Error {
     }
 }
 
+impl From<Error> for memories_faults::Fault {
+    fn from(error: Error) -> Self {
+        use memories_faults::Kind;
+        let kind = match &error {
+            Error::Io(io) if Kind::of(io) == Kind::Full => Kind::Full,
+            // Thumbnails are made again, so nothing is lost.
+            _ => Kind::Other,
+        };
+        Self::new(kind, error)
+    }
+}
+
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)

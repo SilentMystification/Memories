@@ -3,7 +3,7 @@
 
 use crate::{OnCard, Picture};
 use std::any::Any;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -63,6 +63,8 @@ struct Common {
     carry: OnceLock<Carry>,
     /// Nobody wants it any more.
     closed: AtomicBool,
+    /// Dropped last, when the thread has ended as well.
+    kept: OnceLock<Box<dyn std::any::Any + Send + Sync>>,
     /// Called for each new picture and state.
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -89,6 +91,7 @@ impl Player {
             state: Mutex::default(),
             picture: Mutex::default(),
             carry: OnceLock::new(),
+            kept: OnceLock::new(),
             closed: AtomicBool::new(false),
             wake: Box::new(wake),
         });
@@ -99,7 +102,7 @@ impl Player {
         };
         let thread = std::thread::Builder::new().name("video".into());
         let started = thread.spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| run(&mut stage)));
+            let result = memories_faults::catch("a video", || run(&mut stage));
             if let Err(error) = result.unwrap_or_else(|_| Err("it is damaged".into())) {
                 stage.tell(|state| {
                     state.error = Some(error);
@@ -109,6 +112,11 @@ impl Player {
         });
         started.map_err(|error| error.to_string())?;
         Ok(Self { asks, common })
+    }
+
+    /// Keeps this for as long as the player is there.
+    pub fn keep(&self, what: Box<dyn std::any::Any + Send + Sync>) {
+        let _ = self.common.kept.set(what);
     }
 
     /// From now on, for all pictures that come as pixels. Only the first call counts.

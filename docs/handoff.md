@@ -2,6 +2,11 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Failures and damaged libraries, 2027-01-01
+On the branch `next`; how it works is in `architecture.md`, "Failures" and "A damaged library".
+- **Not tried:** a real crash in a decoder of Windows, macOS or Android, a disk that is really pulled out for less than six seconds, and the system ending the app on a phone. The tests leave what such an end leaves.
+- A forced end by the user (task manager) counts as an end. Two of them at the same large file leave it out until "Refresh library".
+
 ## Calendar, terms and shared frames, 2026-12-31
 On the branch `beta/0.6`; the reasons are in `memory.md`.
 - **Calendar** (year, month, week, day). Seen in pictures of a made-up library of 600 photos, 1280x800 and 720x500. **Not tried** with a real library, with fingers, or with 1M photos. The timeline is not there by itself in windows smaller than 700 x 480, such as a phone standing up, so there the calendar needs "Timeline" in the settings first.

@@ -95,6 +95,29 @@ pub(crate) fn low_space(folders: &[PathBuf]) -> Vec<LowSpace> {
     out
 }
 
+/// So much has to be free before work that waits for space goes on.
+const ROOM: u64 = 64 << 20;
+
+/// How full the disk of this folder is. Zero if nobody knows.
+pub(crate) fn space_of(folder: &Path) -> LowSpace {
+    let space = existing(folder).and_then(|path| space(path).ok());
+    let (free, total) = space.unwrap_or_default();
+    let folder = folder.to_owned();
+    LowSpace {
+        folder,
+        free,
+        total,
+    }
+}
+
+/// Whether work that fills the disk can go on. Trying it is the way to know if the system does
+/// not tell.
+pub(crate) fn has_room(folder: &Path) -> bool {
+    existing(folder)
+        .and_then(|path| space(path).ok())
+        .is_none_or(|(free, _)| free >= ROOM)
+}
+
 /// `real` paths have no links in them, so that they can be compared.
 fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())

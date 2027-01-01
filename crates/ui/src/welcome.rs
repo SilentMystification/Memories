@@ -7,6 +7,7 @@ use crate::shared::Absence;
 use crate::text::Text;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
+use memories_engine::WayBack;
 use std::path::{Path, PathBuf};
 
 const TEXT: &str = include_str!("welcome.txt");
@@ -28,6 +29,8 @@ pub const AGAIN: Id = crate::widgets::Id(1121);
 pub const NEW: Id = crate::widgets::Id(1122);
 pub const OPEN: Id = crate::widgets::Id(1123);
 pub const CLOSE: Id = crate::widgets::Id(1124);
+pub const MEND: Id = crate::widgets::Id(1125);
+pub const BACKUP: Id = crate::widgets::Id(1126);
 /// And the numbers after it, one for each recent library.
 pub const RECENT: u64 = 3360;
 
@@ -50,6 +53,12 @@ pub enum Start {
     Recent(usize),
     /// Go on without the missing one.
     New,
+    /// Take the way back that was found.
+    Mend,
+    /// Choose another backup.
+    Backup,
+    /// Begin a new library in the place of the damaged one.
+    Anew,
 }
 
 /// The heading, the paragraphs, and what is at the bottom of the screen.
@@ -197,6 +206,57 @@ pub fn draw_absence(
             ],
             Vec::new(),
         ),
+        Absence::Beginning => (
+            "Starting a new library",
+            [
+                "This takes a moment.".into(),
+                "The damaged one is kept beside it.".into(),
+                String::new(),
+            ],
+            Vec::new(),
+        ),
+        Absence::Damaged(way, visible) => {
+            let (found, mend) = match way {
+                Some(WayBack { whole: true, .. }) => (
+                    "It can be repaired, and nothing is lost.".into(),
+                    Some("Repair the library".into()),
+                ),
+                Some(WayBack { backup, .. }) => (
+                    format!(
+                        "There is a good backup from {}. What you changed after that is lost.",
+                        backup.date
+                    ),
+                    Some(format!("Go back to {}", backup.date)),
+                ),
+                None => (
+                    "There is no good backup in the folder of the library. If you have one in \
+                     another place, choose it."
+                        .into(),
+                    None,
+                ),
+            };
+            let none = mend.is_none();
+            let mend = mend.map(|label: String| button(MEND, &label, true, Start::Mend));
+            let others = [
+                button(BACKUP, "Choose another backup…", none, Start::Backup),
+                button(NEW, "Start a new library", false, Start::Anew),
+            ];
+            let close = visible.then(|| button(CLOSE, "Not now", false, Start::Close));
+            (
+                "Your library is damaged",
+                [
+                    "Your photos are safe. Only the file with your groups, stars, tags and \
+                     settings is damaged. Memories did not delete anything."
+                        .into(),
+                    found,
+                    match visible {
+                        true => "Until then, what you change is not saved.".into(),
+                        false => String::new(),
+                    },
+                ],
+                mend.into_iter().chain(others).chain(close).collect(),
+            )
+        }
         Absence::Erasing(share) => (
             "Deleting facial data",
             [

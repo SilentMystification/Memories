@@ -12,6 +12,11 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- If the program closes two times at the same file, it leaves that file out and tells you its name.
+- If a part of the program fails, it continues or starts again by itself.
+- If the disk of the library is full, work waits. It continues by itself when there is space.
+- If the library is damaged or empty, you can repair it or go back to a good backup with one click.
+- If the disk of the library disconnects for a moment, the library opens again by itself.
 - When a drive returns, its photos show in full resolution again without a click. The text "is missing" goes away.
 - "Refresh library" in the settings looks for new, changed and returned files at once.
 - If the disk with your library leaves, Memories tells you. The library opens again when the disk returns.

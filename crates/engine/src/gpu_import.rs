@@ -20,7 +20,7 @@ use memories_gpu::Gpu;
 use memories_log::{debug, warn};
 use memories_nets::Cards;
 use memories_profile::scope;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -222,7 +222,9 @@ impl Importers {
                 .cloned()
                 .filter_map(|gpu| {
                     // A shader that a driver does not accept panics in wgpu.
-                    let made = catch_unwind(AssertUnwindSafe(|| Thumbnailer::new(&gpu)));
+                    let made = memories_faults::catch("the shaders for imports", || {
+                        Thumbnailer::new(&gpu)
+                    });
                     if made.is_err() {
                         warn!("{} does not accept the shaders for imports", gpu.info.name);
                     }
@@ -261,7 +263,7 @@ impl Importers {
         let importer = &importers[index];
         let name = &importer.gpu.info.name;
         // wgpu reports a lost device or a rejected command by panicking.
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = memories_faults::catch("thumbnails on the graphics card", || {
             let made = importer.make(photos);
             let trusted = importer.trusted.load(Relaxed);
             let verdict = if trusted {
@@ -270,7 +272,7 @@ impl Importers {
                 self.judge(importer, photos, &made, cpu)
             };
             (made, verdict)
-        }));
+        });
         let give_up = || importer.given_up.store(true, Relaxed);
         let made = match result {
             Ok((made, Verdict::Trusted)) => {

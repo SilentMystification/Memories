@@ -311,7 +311,12 @@ impl ThumbDb {
     /// photos of this commit are missing and can be put again.
     pub fn commit(&mut self) -> Result<(), Error> {
         if self.broken {
-            return Err(Error::Broken);
+            // The disk may be back, or have space again.
+            let cut = self.index.as_mut().map(|index| cut(index, self.index_len));
+            if cut.is_some_and(|cut| cut.is_err()) {
+                return Err(Error::Broken);
+            }
+            self.broken = false;
         }
         let pending = std::mem::take(&mut self.pending);
         self.pending_bytes = 0;

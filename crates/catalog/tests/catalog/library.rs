@@ -922,10 +922,109 @@ fn goes_back_to_a_backup() {
     std::fs::write(&path, "damaged").unwrap();
     restore(&library, &folder, &backup).unwrap();
     assert_eq!(Catalog::open(&path).unwrap().snapshot().photos.len(), 2);
-    assert_eq!(
-        std::fs::read(library.join("catalog-damaged.db")).unwrap(),
-        b"damaged"
+    // Each of them is kept, with the changes that were not in it yet.
+    std::fs::write(&path, "again").unwrap();
+    std::fs::write(library.join("catalog.db-wal"), "changes").unwrap();
+    restore(&library, &folder, &backup).unwrap();
+    assert!(!library.join("catalog.db-wal").exists());
+    assert_eq!(damaged_ones(&library), ["again", "changes", "damaged"]);
+}
+
+/// The contents of the damaged files that were kept.
+fn damaged_ones(library: &std::path::Path) -> Vec<String> {
+    let files = std::fs::read_dir(library).unwrap().flatten();
+    let kept = files.filter(|file| {
+        let name = file.file_name().into_string().unwrap();
+        name.starts_with("catalog-damaged-")
+    });
+    let text = |file: std::fs::DirEntry| {
+        String::from_utf8_lossy(&std::fs::read(file.path()).unwrap()).into_owned()
+    };
+    let mut all: Vec<String> = kept.map(text).collect();
+    all.sort();
+    all
+}
+
+/// Overwrites the first page of a table or an index.
+fn damage(path: &std::path::Path, name: &str) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let checkpoint = "PRAGMA wal_checkpoint(TRUNCATE)";
+    db.query_row(checkpoint, [], |_| Ok(())).unwrap();
+    let sql = "SELECT rootpage FROM sqlite_schema WHERE name = ?1";
+    let page: usize = db
+        .query_row(sql, [name], |r| r.get::<_, i64>(0))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let size: i64 = db.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+    drop(db);
+    let mut bytes = std::fs::read(path).unwrap();
+    let size = size as usize;
+    bytes[(page - 1) * size..page * size].fill(7);
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_damaged_library_has_a_way_back() {
+    use memories_catalog::backup::{
+        back_up, backups, begin_anew, begun, check, is_empty, restore, way_back, Reason, CATALOG,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (library, folder) = (dir.path().join("library"), dir.path().join("backups"));
+    std::fs::create_dir(&library).unwrap();
+    let path = library.join(CATALOG);
+    assert!(is_empty(&path) && way_back(&library, &folder).is_none());
+    let catalog = Catalog::open(&path).unwrap();
+    assert!(!is_empty(&path) && begun(&path).is_some());
+    let photos = catalog.add_folder("/p".into()).wait().unwrap();
+    catalog.put_photos(photos, vec![photo("a")]).wait().unwrap();
+    let first = back_up(&path, &folder, Reason::Usual).unwrap();
+    let second = back_up(&path, &folder, Reason::Usual).unwrap();
+    catalog.put_photos(photos, vec![photo("b")]).wait().unwrap();
+    drop(catalog);
+    let whole = std::fs::read(&path).unwrap();
+    assert!(check(&path).is_ok());
+
+    // Only an index: every photo is still there.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let sql = "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'photo'";
+    let index: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
+    drop(db);
+    damage(&path, &index);
+    assert!(matches!(check(&path), Err(Error::Damaged(_))));
+    let way = way_back(&library, &folder).unwrap();
+    assert!(way.whole);
+    restore(&library, &folder, &way.backup.path).unwrap();
+    assert_eq!(Catalog::open(&path).unwrap().snapshot().photos.len(), 2);
+    std::fs::remove_file(way.backup.path).unwrap();
+
+    // The photos themselves. The latest backup is damaged as well.
+    std::fs::write(&path, &whole).unwrap();
+    damage(&path, "photo");
+    assert!(matches!(Catalog::open(&path), Err(Error::Damaged(_))));
+    damage(&second, "photo");
+    let way = way_back(&library, &folder).unwrap();
+    assert_eq!((&way.backup.path, way.whole), (&first, false));
+
+    // Nothing is left of it.
+    for lost in [Some(""), None] {
+        let _ = std::fs::remove_file(&path);
+        if let Some(text) = lost {
+            std::fs::write(&path, text).unwrap();
+        }
+        assert!(is_empty(&path));
+        assert_eq!(way_back(&library, &folder).unwrap().backup.path, first);
+    }
+    // The user does not want it back. Everything is kept nevertheless.
+    std::fs::write(&path, "damaged").unwrap();
+    let kept = damaged_ones(&library).len();
+    begin_anew(&library).unwrap();
+    assert!(Catalog::open(&path).unwrap().snapshot().photos.is_empty());
+    assert!(
+        damaged_ones(&library).len() > kept,
+        "with its latest changes"
     );
+    assert_eq!(backups(&folder).len(), 2);
 }
 
 /// What another program says is followed, but never against the user.

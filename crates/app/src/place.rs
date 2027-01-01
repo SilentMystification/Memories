@@ -34,7 +34,7 @@ pub fn has_library(folder: &Path) -> bool {
 /// Held for as long as this program has the library open.
 const IN_USE: &str = "in-use.lock";
 /// Says which computer has it open.
-const HOLDER: &str = "in-use.txt";
+pub const HOLDER: &str = "in-use.txt";
 /// How often that is written again, and after which time without it the computer is
 /// taken to be gone, such as after a crash.
 const REFRESH: Duration = Duration::from_secs(30);

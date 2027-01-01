@@ -15,6 +15,9 @@ use std::time::{Duration, SystemTime};
 /// Name of the catalog in the folder of a library.
 pub const CATALOG: &str = "catalog.db";
 
+/// The setting that says when a library began, in seconds since 1970. Older ones have none.
+pub(crate) const BEGUN: &str = "begun";
+
 /// The latest ones are kept, and the latest one of each of the last months.
 const LATEST: usize = 5;
 const MONTHS: usize = 4;
@@ -110,7 +113,10 @@ fn read_only(path: &Path) -> Result<Connection, Error> {
 }
 
 fn file_error(error: std::io::Error) -> Error {
-    Error::Database(error.to_string())
+    match memories_faults::Kind::of(&error) {
+        memories_faults::Kind::Full => Error::Full,
+        _ => Error::Database(error.to_string()),
+    }
 }
 
 /// What the clock of the computer shows, in seconds since 1970.
@@ -132,7 +138,7 @@ pub fn format(path: &Path) -> Result<i64, Error> {
 }
 
 /// Reads all of a file, and fails if it is not a whole catalog that this version knows.
-fn check(path: &Path) -> Result<(), Error> {
+pub fn check(path: &Path) -> Result<(), Error> {
     let db = read_only(path)?;
     let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if format > FORMAT {
@@ -145,14 +151,172 @@ fn check(path: &Path) -> Result<(), Error> {
     }
     let result: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     if result != "ok" {
-        return Err(Error::Database(format!("the file is damaged: {result}")));
+        return Err(Error::Damaged(result));
     }
     Ok(())
+}
+
+/// Whether there is nothing at all in the file, or no file. A new library begins like that,
+/// and one that a disk has lost looks the same.
+pub fn is_empty(catalog: &Path) -> bool {
+    let things = || -> Result<i64, Error> {
+        let sql = "SELECT count(*) FROM sqlite_schema";
+        Ok(read_only(catalog)?.query_row(sql, [], |r| r.get(0))?)
+    };
+    !catalog.exists() || things().is_ok_and(|things| things == 0)
+}
+
+/// How a damaged or lost library can be had back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WayBack {
+    pub backup: Backup,
+    /// Nothing at all is lost: this was made from the damaged file itself, of which only
+    /// parts that can be made anew are damaged.
+    pub whole: bool,
+}
+
+/// Looks for it. Takes as long as some backups, and changes nothing in the library.
+pub fn way_back(library: &Path, folder: &Path) -> Option<WayBack> {
+    let catalog = library.join(CATALOG);
+    if !is_empty(&catalog) {
+        if let Ok(path) = make(&catalog, folder, Reason::Restore, rebuild) {
+            tidy(folder, begun(&catalog));
+            let made = backups(folder).into_iter().find(|b| b.path == path);
+            if let Some(backup) = made {
+                let whole = true;
+                return Some(WayBack { backup, whole });
+            }
+        }
+    }
+    let good = backups(folder).into_iter().find(|b| check(&b.path).is_ok());
+    good.map(|backup| WayBack {
+        backup,
+        whole: false,
+    })
+}
+
+/// A name that no file has, which says when this was.
+fn aside(library: &Path) -> Result<PathBuf, Error> {
+    let db = Connection::open_in_memory()?;
+    let sql = "SELECT strftime('%Y-%m-%d-%H%M%S', 'now', 'localtime')";
+    let stamp: String = db.query_row(sql, [], |r| r.get(0))?;
+    let names = (1..).map(|number| match number {
+        1 => library.join(format!("catalog-damaged-{stamp}.db")),
+        _ => library.join(format!("catalog-damaged-{stamp}-{number}.db")),
+    });
+    let mut free = names.filter(|path| !path.exists());
+    Ok(free.next().expect("numbers do not end"))
+}
+
+/// Files that belong to a catalog. The first has the latest changes, which are not in the
+/// catalog itself yet.
+fn companions(catalog: &Path) -> [PathBuf; 2] {
+    ["-wal", "-shm"].map(|end| {
+        let mut name = catalog.as_os_str().to_owned();
+        name.push(end);
+        name.into()
+    })
+}
+
+fn remove(path: &Path) -> Result<(), Error> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(file_error(error)),
+        _ => Ok(()),
+    }
+}
+
+/// Removes a database with everything that belongs to it.
+pub(crate) fn remove_all(path: &Path) -> Result<(), Error> {
+    companions(path).iter().try_for_each(|file| remove(file))?;
+    remove(path)
+}
+
+/// Begins a new library in the place of a damaged or lost one, which must not be open. What is
+/// left of that is kept beside it, and so are its backups, see [`tidy`].
+pub fn begin_anew(library: &Path) -> Result<(), Error> {
+    let catalog = library.join(CATALOG);
+    if catalog.exists() {
+        let aside = aside(library)?;
+        let [changes, index] = companions(&catalog);
+        if changes.exists() {
+            fs::rename(&changes, &companions(&aside)[0]).map_err(file_error)?;
+        }
+        remove(&index)?;
+        fs::rename(&catalog, aside).map_err(file_error)?;
+    }
+    drop(crate::Catalog::open(&catalog)?);
+    Ok(())
+}
+
+/// Copies the contents of all tables, and makes everything anew that follows from them. Fails
+/// if a single row cannot be read. `VACUUM` would copy damaged indexes as they are.
+fn rebuild(db: &Connection, to: &str) -> Result<(), Error> {
+    let name = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let things = |kind: &str| -> Result<Vec<(String, String)>, Error> {
+        let sql = "SELECT name, sql FROM main.sqlite_schema
+                   WHERE type = ?1 AND sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
+        let mut select = db.prepare(sql)?;
+        let rows = select.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let new = Connection::open(to)?;
+    // Tables can refer to those that come later. That is looked at in the end.
+    new.pragma_update(None, "foreign_keys", false)?;
+    let transaction = new.unchecked_transaction()?;
+    for (table, sql) in things("table")? {
+        new.execute_batch(&sql)?;
+        let mut select = db.prepare(&format!("SELECT * FROM {} NOT INDEXED", name(&table)))?;
+        let columns = select.column_count();
+        let places = vec!["?"; columns].join(", ");
+        let insert = format!("INSERT INTO {} VALUES ({places})", name(&table));
+        let mut insert = new.prepare(&insert)?;
+        let mut rows = select.query([])?;
+        while let Some(row) = rows.next()? {
+            for column in 0..columns {
+                insert.raw_bind_parameter(column + 1, row.get_ref(column)?)?;
+            }
+            insert.raw_execute()?;
+        }
+    }
+    // The highest numbers that were given, which the copied rows need not have any more.
+    new.execute("DELETE FROM sqlite_sequence", [])?;
+    let mut select = db.prepare("SELECT name, seq FROM sqlite_sequence")?;
+    let mut rows = select.query([])?;
+    while let Some(row) = rows.next()? {
+        let (table, last): (String, i64) = (row.get(0)?, row.get(1)?);
+        let sql = "INSERT INTO sqlite_sequence (name, seq) VALUES (?1, ?2)";
+        new.execute(sql, params![table, last])?;
+    }
+    for kind in ["index", "view", "trigger"] {
+        for (_, sql) in things(kind)? {
+            new.execute_batch(&sql)?;
+        }
+    }
+    if new.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err(Error::Damaged("some rows are missing".into()));
+    }
+    new.pragma_update(None, "user_version", format)?;
+    transaction.commit()?;
+    new.close().map_err(|(_, error)| error.into())
 }
 
 /// Writes a backup of the catalog at `catalog` into `folder`. It may be open, and changed
 /// meanwhile: the backup has the state of one moment. Takes seconds for large ones.
 pub fn back_up(catalog: &Path, folder: &Path, reason: Reason) -> Result<PathBuf, Error> {
+    make(catalog, folder, reason, |db, to| {
+        db.execute("VACUUM INTO ?1", params![to])?;
+        Ok(())
+    })
+}
+
+/// `write` gets the open catalog and the name of the new file.
+fn make(
+    catalog: &Path,
+    folder: &Path,
+    reason: Reason,
+    write: impl FnOnce(&Connection, &str) -> Result<(), Error>,
+) -> Result<PathBuf, Error> {
     fs::create_dir_all(folder).map_err(file_error)?;
     let db = read_only(catalog)?;
     let sql = "SELECT strftime('%Y-%m-%d-%H%M%S', 'now', 'localtime', ?1 || ' seconds')";
@@ -176,12 +340,8 @@ pub fn back_up(catalog: &Path, folder: &Path, reason: Reason) -> Result<PathBuf,
     static NUMBER: AtomicU64 = AtomicU64::new(0);
     let part = path.with_extension(format!("{}.part", NUMBER.fetch_add(1, Relaxed)));
     let made = || -> Result<(), Error> {
-        match fs::remove_file(&part) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(file_error(error)),
-            _ => {}
-        }
-        let to = crate::writer::unicode(&part)?;
-        db.execute("VACUUM INTO ?1", params![to])?;
+        remove(&part)?;
+        write(&db, crate::writer::unicode(&part)?)?;
         // What cannot be read again is no backup.
         check(&part)?;
         let written = File::options().write(true).open(&part);
@@ -197,10 +357,20 @@ pub fn back_up(catalog: &Path, folder: &Path, reason: Reason) -> Result<PathBuf,
     result.map(|()| path)
 }
 
-/// Deletes old backups in a folder, and nothing else.
-pub fn tidy(folder: &Path) {
+/// When the library in this file began, if it is known.
+pub fn begun(catalog: &Path) -> Option<SystemTime> {
+    let sql = "SELECT CAST(value AS INTEGER) FROM setting WHERE name = ?1";
+    let db = read_only(catalog).ok()?;
+    let seconds: i64 = db.query_row(sql, [BEGUN], |r| r.get(0)).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds.try_into().ok()?))
+}
+
+/// Deletes old backups in a folder, and nothing else. Those from before `begun` stay: a library
+/// that began anew must not push out the backups of the one that was lost.
+pub fn tidy(folder: &Path, begun: Option<SystemTime>) {
     let (usual, special): (Vec<Backup>, Vec<Backup>) = backups(folder)
         .into_iter()
+        .filter(|backup| begun.is_none_or(|begun| backup.made >= begun))
         .partition(|backup| backup.reason == Reason::Usual);
     let mut months: Vec<&str> = Vec::new();
     let old = usual.iter().enumerate().filter(|(index, backup)| {
@@ -235,9 +405,14 @@ pub fn restore(library: &Path, folder: &Path, backup: &Path) -> Result<(), Error
     let mut last = 0;
     if catalog.exists() {
         last = last_photo(&catalog).unwrap_or(0);
-        if back_up(&catalog, folder, Reason::Restore).is_err() {
+        let good = check(&catalog).is_ok();
+        if !(good && back_up(&catalog, folder, Reason::Restore).is_ok()) {
             // That may be why the user wants another one. Somebody may still save it.
-            let aside = library.join("catalog-damaged.db");
+            let aside = aside(library)?;
+            let [changes, _] = companions(&catalog);
+            if changes.exists() {
+                fs::copy(&changes, &companions(&aside)[0]).map_err(file_error)?;
+            }
             fs::copy(&catalog, aside).map_err(file_error)?;
         }
     }
@@ -254,11 +429,8 @@ pub fn restore(library: &Path, folder: &Path, backup: &Path) -> Result<(), Error
         .and_then(|file| file.sync_all())
         .map_err(file_error)?;
     // They belong to the old one, and would be applied to the new one.
-    for end in ["-wal", "-shm"] {
-        match fs::remove_file(library.join(format!("{CATALOG}{end}"))) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(file_error(error)),
-            _ => {}
-        }
+    for file in companions(&catalog) {
+        remove(&file)?;
     }
     fs::rename(&part, &catalog).map_err(file_error)
 }
@@ -306,7 +478,10 @@ mod tests {
         }
         (1..=5).for_each(|day| file(&format!("memories-2020-01-0{day}-120000-before-upgrade.db")));
         file("my own.db");
-        tidy(dir.path());
+        let soon = SystemTime::now() + Duration::from_secs(60);
+        tidy(dir.path(), Some(soon));
+        assert_eq!(backups(dir.path()).len(), 9 * 2 + 5, "of another library");
+        tidy(dir.path(), None);
         let dates: Vec<String> = backups(dir.path()).into_iter().map(|b| b.date).collect();
         let expected = [
             "2026-09-17",

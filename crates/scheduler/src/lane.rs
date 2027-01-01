@@ -2,7 +2,7 @@ use crate::watch::{Fallback, Trouble, Watched};
 use memories_core::Priority;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -471,7 +471,7 @@ fn run_worker<T>(
     for (batch, watched) in work {
         watched.begin();
         // One bad photo must not take a worker down with it.
-        if catch_unwind(AssertUnwindSafe(|| handler(batch))).is_err() {
+        if memories_faults::catch("a job", || handler(batch)).is_err() {
             shared.panicked.fetch_add(1, SeqCst);
             watched.answer(Trouble::Panicked);
         }

@@ -181,6 +181,8 @@ pub enum Action {
     PickBackupFolder,
     /// Ask for a folder, then call [`Shared::second_disk_picked`].
     PickSecondDisk,
+    /// Begin a new library in the place of this one, which is damaged, and keep what is left.
+    BeginAnew,
     /// Ask for a backup, then call [`Viewer::ask_to_restore`].
     PickBackup,
     /// Opens the folder of a file, with the file marked.

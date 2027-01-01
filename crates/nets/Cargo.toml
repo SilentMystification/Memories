@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+memories-faults.workspace = true
 memories-gpu = { workspace = true }
 memories-log = { workspace = true }
 # To say that a job which waits for a card is not stuck.

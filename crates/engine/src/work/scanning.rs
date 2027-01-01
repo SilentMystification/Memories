@@ -17,7 +17,7 @@ impl Context {
             // The folder was removed while its scan was waiting.
             Err(Error::NotFound) => Default::default(),
             Err(error) => {
-                self.event(Event::Problem(error.to_string()));
+                self.out.fault(error);
                 Default::default()
             }
         };
@@ -335,7 +335,9 @@ impl Context {
                     continue;
                 }
                 let _scope = scope("metadata: read a file");
-                let read = || match read_metadata(&root.join(&file.path)) {
+                let whole = root.join(&file.path);
+                let inside = self.journal.enter("details", &whole);
+                let read = || match read_metadata(inside.as_ref().map(|_| &whole)?) {
                     Ok(metadata) => Some(metadata),
                     Err(error) => {
                         // Not only that its contents are of no use.
@@ -366,7 +368,7 @@ impl Context {
         }
         match self.catalog.import_photos(folder, photos, batch).wait() {
             Ok(ids) => self.done(Command::Renewed(ids)),
-            Err(error) => self.event(Event::Problem(error.to_string())),
+            Err(error) => self.out.fault(error),
         }
         failed
     }
@@ -496,7 +498,10 @@ impl Context {
                     (None, None, Default::default(), None, None)
                 } else {
                     // One that cannot be read now is tried again after the next scan.
-                    let read = || memories_ingest::read_metadata(&photo.path).ok();
+                    let read = || {
+                        let _inside = self.journal.enter("details", &photo.path)?;
+                        memories_ingest::read_metadata(&photo.path).ok()
+                    };
                     let Some(metadata) = guarded(read) else {
                         continue;
                     };
@@ -599,7 +604,7 @@ impl Context {
         let done = match self.catalog.relink(links.collect()).wait() {
             Ok(done) => done,
             Err(error) => {
-                self.event(Event::Problem(error.to_string()));
+                self.out.fault(error);
                 vec![false; moved.len()]
             }
         };

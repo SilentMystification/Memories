@@ -13,6 +13,7 @@ name = "memories"
 path = "src/main.rs"
 
 [dependencies]
+memories-faults.workspace = true
 memories-engine.workspace = true
 memories-gpu.workspace = true
 memories-log.workspace = true

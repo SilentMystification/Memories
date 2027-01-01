@@ -537,6 +537,10 @@ impl Context {
                 return None;
             }
             let path = self.catalog.photo_path(candidate).ok();
+            let inside = path.as_deref().map(|path| self.journal.enter("view", path));
+            if matches!(inside, Some(None)) {
+                continue;
+            }
             let in_album = path.as_deref().and_then(|p| album::find(&self.album, p));
             if let Some(found) = in_album {
                 // It may be a download that failed, which says nothing about it.
@@ -660,7 +664,7 @@ impl Context {
             .iter()
             .any(|found| found.condition.is_bad() || found.before.is_bad());
         if let Err(error) = self.catalog.set_conditions(found).wait() {
-            self.event(Event::Problem(error.to_string()));
+            self.out.fault(error);
             return false;
         }
         if new {

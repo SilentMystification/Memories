@@ -52,6 +52,10 @@ impl Sights {
 
     /// With a `model` that is another one than before, everything is looked at again.
     fn open(path: &Path, model: Option<&str>) -> Result<Self, Error> {
+        crate::or_anew(path, || Self::open_file(path, model))
+    }
+
+    fn open_file(path: &Path, model: Option<&str>) -> Result<Self, Error> {
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;

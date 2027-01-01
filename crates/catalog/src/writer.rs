@@ -14,7 +14,7 @@ use memories_profile::scope;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{BTreeMap, HashMap};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -328,6 +328,8 @@ fn create(db: &mut Connection) -> Result<(), Error> {
         let copy = rusqlite::backup::Backup::new(empty, db)?;
         copy.run_to_completion(i32::MAX, Duration::ZERO, None)?;
     }
+    let sql = "INSERT INTO setting (name, value) VALUES (?1, strftime('%s', 'now'))";
+    db.execute(sql, [crate::backup::BEGUN])?;
     Ok(())
 }
 
@@ -974,6 +976,18 @@ impl Catalog {
         })
     }
 
+    /// For tests: SQLite gets no more space for this file, as on a full disk.
+    #[doc(hidden)]
+    pub fn pretend_full(&self, full: bool) {
+        let done = self.command(move |w| {
+            let pages: i64 = w.db.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+            let most = if full { pages } else { i64::from(u32::MAX - 1) };
+            let sql = format!("PRAGMA max_page_count = {most}");
+            Ok(w.db.query_row(&sql, [], |_| Ok(()))?)
+        });
+        let _ = done.wait();
+    }
+
     pub fn save_setting(&self, name: String, value: String) -> Reply<()> {
         self.command(move |w| {
             w.db.execute(
@@ -1326,7 +1340,10 @@ impl Writer {
                 .map_err(Error::from);
             drop(commit);
             if let Err(error) = &result {
-                error!("nothing could be saved: {error}");
+                // Whoever waits for it tells of a full disk, once.
+                if !matches!(error, Error::Full) {
+                    error!("nothing could be saved: {error}");
+                }
                 // Memory is ahead of the disk now. Return to what is stored.
                 let _ = self.db.execute_batch("ROLLBACK");
                 if let Ok(state) = load(&self.db) {
@@ -1349,7 +1366,7 @@ impl Writer {
     fn isolated<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         self.db.execute_batch("SAVEPOINT command")?;
         // An error in one must not end the writer: then nothing could be saved any more.
-        let result = catch_unwind(AssertUnwindSafe(|| run(self)));
+        let result = memories_faults::catch("a change of the catalog", || run(self));
         let result = result.unwrap_or_else(|_| Err(Error::Database("an error inside".into())));
         if result.is_err() {
             self.db.execute_batch("ROLLBACK TO command")?;

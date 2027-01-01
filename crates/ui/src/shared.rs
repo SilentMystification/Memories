@@ -17,7 +17,7 @@ use crate::viewer::{Action, Viewer};
 use memories_engine::{
     fields, Backup, Bring, Camera, CameraRule, Card, Edit, Engine, Event, ExportFormat, Folder,
     FolderId, Lightroom, PhotoId, Preferences, Progress, Scene, SecondDisk, Shortage, SlidesPlace,
-    Source, Spread, View, ViewId, Want, MAIN_VIEW,
+    Source, Spread, View, ViewId, Want, WayBack, MAIN_VIEW,
 };
 use memories_engine::{FaceModelNews, PeopleGuess, Update};
 use memories_gpu::{wgpu, Gpu};
@@ -46,6 +46,11 @@ pub enum Absence {
     Copying(PathBuf, f64),
     /// It goes back to a backup.
     Restoring,
+    /// It is damaged or lost, and this is the way back. `true` if its photos can still be
+    /// looked at.
+    Damaged(Option<WayBack>, bool),
+    /// A new one takes its place.
+    Beginning,
     /// What is known about faces is destroyed, and how much of it is done.
     Erasing(f64),
 }
@@ -121,6 +126,8 @@ pub struct Shared {
     /// What the main window shows.
     pub(crate) library: Arc<Scene>,
     pub(crate) fatal: Option<String>,
+    /// The engine has ended because of an error in it.
+    stopped: bool,
     /// What makes thumbnails, if not simply the processor.
     pub(crate) importer: Option<String>,
     wants: BTreeMap<ViewId, Vec<Want>>,
@@ -236,6 +243,7 @@ impl Shared {
             activity: Activity::default(),
             library: Default::default(),
             fatal: None,
+            stopped: false,
             importer: None,
             wants: BTreeMap::new(),
             wants_changed: false,
@@ -611,6 +619,22 @@ impl Shared {
 
     pub fn set_absence(&mut self, absence: Option<Absence>) {
         self.absence = absence;
+    }
+
+    /// `true` once if the engine has ended by itself. Somebody has to open the library again, or
+    /// say why not, with [`Self::set_failed`].
+    pub fn take_stopped(&mut self) -> bool {
+        std::mem::take(&mut self.stopped)
+    }
+
+    /// There is no library, and no way to have one.
+    pub fn set_failed(&mut self, why: String) {
+        self.fatal = Some(why);
+    }
+
+    /// On a phone: whether another app covers this one.
+    pub fn set_behind(&self, behind: bool) {
+        self.engine.set_behind(behind);
     }
 
     pub fn absence(&self) -> Option<&Absence> {
@@ -1301,6 +1325,15 @@ impl Shared {
                     self.notices.photo_problem(&text, photo, again);
                 }
                 Event::Fatal(text) => self.fatal = Some(text),
+                Event::Stopped => self.stopped = true,
+                Event::LibraryDamaged(way) => {
+                    let visible = !self.library.snapshot.photos.id.is_empty();
+                    self.notices.library_damaged();
+                    self.absence = Some(Absence::Damaged(way, visible));
+                }
+                Event::NoRoom(disk) => self.notices.no_room(disk.as_ref()),
+                Event::Careful(careful) => self.notices.careful(careful),
+                Event::LeftOut(files) => self.notices.left_out(&files),
                 // One can still be on its way when the last window is hidden.
                 Event::Stats(_) if self.hidden => {}
                 Event::Stats(stats) => self.overlay.take(stats, now),

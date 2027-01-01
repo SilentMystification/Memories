@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+memories-faults.workspace = true
 memories-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]

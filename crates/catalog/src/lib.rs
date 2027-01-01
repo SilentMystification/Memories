@@ -62,6 +62,10 @@ pub use writer::{
 pub enum Error {
     /// Message from SQLite.
     Database(String),
+    /// The contents of the file are not what they have to be.
+    Damaged(String),
+    /// There is no space on its disk.
+    Full,
     /// Written by a newer version of the program.
     NewerFormat(i64),
     NotFound,
@@ -75,6 +79,8 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Database(message) => write!(f, "catalog: {message}"),
+            Self::Damaged(message) => write!(f, "the library is damaged: {message}"),
+            Self::Full => write!(f, "the disk of the library is full"),
             Self::NewerFormat(v) => write!(f, "catalog has newer format {v}"),
             Self::NotFound => write!(f, "not in the catalog"),
             Self::NameTaken => write!(f, "there is already one with this name"),
@@ -87,9 +93,40 @@ impl std::error::Error for Error {}
 
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
-        match error {
-            rusqlite::Error::QueryReturnedNoRows => Self::NotFound,
-            error => Self::Database(error.to_string()),
+        use rusqlite::ErrorCode as Code;
+        let text = error.to_string();
+        match (&error, error.sqlite_error_code()) {
+            (rusqlite::Error::QueryReturnedNoRows, _) => Self::NotFound,
+            (_, Some(Code::DiskFull)) => Self::Full,
+            (_, Some(Code::DatabaseCorrupt | Code::NotADatabase)) => Self::Damaged(text),
+            _ => Self::Database(text),
         }
+    }
+}
+
+/// Opens a file whose contents can be made again from the photos. A damaged one begins anew.
+pub(crate) fn or_anew<T>(
+    path: &std::path::Path,
+    open: impl Fn() -> Result<T, Error>,
+) -> Result<T, Error> {
+    match open() {
+        Err(Error::Damaged(why)) => {
+            memories_log::warn!("{} begins anew: {why}", path.display());
+            backup::remove_all(path)?;
+            open()
+        }
+        other => other,
+    }
+}
+
+impl From<Error> for memories_faults::Fault {
+    fn from(error: Error) -> Self {
+        use memories_faults::Kind;
+        let kind = match error {
+            Error::Damaged(_) => Kind::Damaged,
+            Error::Full => Kind::Full,
+            _ => Kind::Other,
+        };
+        Self::new(kind, error)
     }
 }

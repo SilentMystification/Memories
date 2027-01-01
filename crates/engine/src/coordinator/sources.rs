@@ -113,13 +113,14 @@ impl Coordinator {
 
     /// A change that could not be saved. Whether the library itself failed, or the change
     /// cannot be made, such as a name that is taken.
-    pub(super) fn unsaved(&self, error: Error) {
+    pub(super) fn unsaved(&mut self, error: Error) {
+        if !matches!(error, Error::NotFound | Error::NameTaken) {
+            let text = format!("Memories could not save a change. {error}");
+            self.events.send(Event::Critical(text));
+        }
         match error {
-            Error::Database(_) | Error::Closed => {
-                let text = format!("Memories could not save a change. {error}");
-                self.events.send(Event::Critical(text));
-            }
-            _ => self.problem(error),
+            Error::Database(_) | Error::Closed => {}
+            error => self.fault(error),
         }
     }
 

@@ -9,6 +9,7 @@ use memories_engine::{
     restore_backup, Album, Engine, EraseFaces, ExportFormat, FirstLook, FolderId, Frames,
     GpuImport, PhotoId, SlidesPlace, ViewId, MAIN_VIEW,
 };
+use memories_faults::{catch, Patience};
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{debug, info, warn};
 use memories_profile::scope;
@@ -16,7 +17,6 @@ use memories_ui::{
     Absence, Action, Fonts, Input, Key, More, Next, Point, PointerKind, Shared, Stage, StartScreen,
     Viewer,
 };
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -289,6 +289,7 @@ struct Running {
     library: Library,
     /// While one is open or missed.
     watch: Option<Watch>,
+    engine_ends: Patience,
     system: SystemNotices,
     one_window: bool,
     /// Photos of the phone: not looked for yet, or waiting for the permission.
@@ -324,6 +325,8 @@ struct App {
     error: Option<String>,
     /// Starts once more after the end, because there is a new version.
     again: bool,
+    /// For failures of the windows.
+    patience: Patience,
 }
 
 pub fn run(
@@ -352,6 +355,7 @@ pub fn run(
         shaders: shaders_modified(),
         error: None,
         again: false,
+        patience: Patience::new(3, Duration::from_secs(10)),
     };
     // Finding system fonts reads many files. The window does not wait for it.
     std::thread::spawn(move || {
@@ -398,6 +402,7 @@ fn end_in_any_case(again: bool) -> Arc<AtomicBool> {
             return;
         }
         warn!("something does not end, so the program ends without it");
+        memories_engine::end_in_order();
         if again {
             if let Err(error) = start_again() {
                 warn!("{error}");
@@ -514,12 +519,37 @@ pub(crate) fn configure(
 }
 
 impl App {
+    /// Every call of the system goes through this. A failure in one leaves the window as it is,
+    /// and the next one draws it again. If there are too many, the program ends in order, with
+    /// everything saved, and starts once more.
+    fn guarded(&mut self, event_loop: &ActiveEventLoop, what: &str, run: impl FnOnce(&mut Self)) {
+        // The reason for the end must not change.
+        if event_loop.exiting() || catch(what, || run(self)).is_ok() {
+            return;
+        }
+        if self.patience.bear(Instant::now()) {
+            if let Some(running) = &mut self.running {
+                running.redraw_all();
+            }
+            return;
+        }
+        if may_start_again(std::env::var_os(AFTER_LOSS).is_some(), self.start.elapsed()) {
+            std::env::set_var(AFTER_LOSS, "1");
+            self.again = true;
+            return event_loop.exit();
+        }
+        let error = "Memories had the same failure several times and has to stop. Everything that \
+                     you changed is saved. The file log.txt in the folder of the library says more";
+        self.fail(event_loop, error.into());
+    }
+
     /// Ends the app after something it cannot do without.
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
         if platform::ONE_WINDOW {
             // iOS has no other way to end an app, and an empty screen would say
             // nothing.
             memories_log::last_words(&error);
+            memories_engine::end_in_order();
             std::process::exit(1);
         }
         self.error = Some(error);
@@ -616,7 +646,7 @@ impl App {
         let thread = std::thread::Builder::new().name("start".into());
         let started = thread.spawn(move || {
             // Without a word from here, the window would wait forever.
-            let made = catch_unwind(AssertUnwindSafe(make)).ok();
+            let made = catch("the start", make).ok();
             let _ = proxy.send_event(UserEvent::Ready(made.map(Box::new)));
         });
         started.map_err(text)?;
@@ -638,6 +668,7 @@ impl App {
         let mut running = Running {
             proxy: self.proxy.clone(),
             watch: None,
+            engine_ends: Patience::new(2, Duration::from_secs(10 * 60)),
             asleep: opening.asleep,
             in_front: opening.in_front,
             measured: None,
@@ -814,6 +845,7 @@ impl App {
                     return event_loop.exit();
                 }
                 Action::Restore(backup) => return running.go_back(backup),
+                Action::BeginAnew => return running.begin_anew(),
                 Action::EraseFaces(what, backups) => return running.erase_faces(what, backups),
                 Action::PickLibrary => {
                     let proxy = self.proxy.clone();
@@ -1103,16 +1135,16 @@ impl Running {
             // Closes the files.
             drop(old);
             let mut last = 0.0;
-            let copy = AssertUnwindSafe(|| {
+            let copy = || {
                 place::copy(&from, &folder, &mut |share| {
                     if share - last >= 0.01 {
                         last = share;
                         send(UserEvent::Copied(folder.clone(), share));
                     }
                 })
-            });
-            let copied =
-                catch_unwind(copy).unwrap_or_else(|_| Err(std::io::ErrorKind::Interrupted.into()));
+            };
+            let copied = catch("a copy of the library", copy)
+                .unwrap_or_else(|_| Err(std::io::ErrorKind::Interrupted.into()));
             send(match copied {
                 Ok(()) => {
                     let text = format!(
@@ -1133,22 +1165,57 @@ impl Running {
 
     /// Closes the library, puts a backup in the place of its catalog, and opens it again.
     fn go_back(&mut self, backup: PathBuf) {
+        let repairs = match self.shared.absence() {
+            Some(Absence::Damaged(Some(way), _)) => way.whole && way.backup.path == backup,
+            _ => false,
+        };
         let old = self.exchange(Engine::idle());
         self.shared.set_absence(Some(Absence::Restoring));
         let (folder, proxy) = (self.library.folder.clone(), self.proxy.clone());
         std::thread::spawn(move || {
             // Closes the files.
             drop(old);
-            let restore = AssertUnwindSafe(|| restore_backup(&folder, &backup).map_err(text));
-            let restored = catch_unwind(restore);
+            let restore = || restore_backup(&folder, &backup).map_err(text);
+            let restored = catch("the way back to a backup", restore);
             let restored = restored.unwrap_or_else(|_| Err("it was interrupted".into()));
             let text = match restored {
+                Ok(()) if repairs => "The library is repaired".into(),
                 Ok(()) => "The library is as it was in the backup".into(),
                 Err(error) => format!("Nothing has changed. The backup cannot be used: {error}"),
             };
             info!("{}: {text}", backup.display());
             let _ = proxy.send_event(UserEvent::Moved(folder, text));
         });
+    }
+
+    /// Closes the damaged library and begins a new one in its place.
+    fn begin_anew(&mut self) {
+        let old = self.exchange(Engine::idle());
+        self.shared.set_absence(Some(Absence::Beginning));
+        let (folder, proxy) = (self.library.folder.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            drop(old);
+            let begin = || memories_engine::begin_anew(&folder);
+            let begun = catch("a new library", begin);
+            let text = match begun.unwrap_or_else(|_| Err("it was interrupted".into())) {
+                Ok(()) => "This is a new library. The damaged one and its backups are kept".into(),
+                Err(error) => format!("A new library is not possible: {error}"),
+            };
+            info!("{text}");
+            let _ = proxy.send_event(UserEvent::Moved(folder, text));
+        });
+    }
+
+    /// The engine has ended because of an error. Everything that it had saved is there.
+    fn start_engine_again(&mut self, now: Instant) {
+        if self.engine_ends.bear(now) {
+            warn!("the library is opened again after an error");
+            self.open_library(self.library.folder.clone());
+            return self.say("Memories had a failure and opened the library again".into());
+        }
+        let text = "The library stopped again and again because of an error. What you have \
+                    changed is saved. Please start Memories again";
+        self.shared.set_failed(text.into());
     }
 
     /// The card that the user has chosen could not draw, so another one does. The choice is
@@ -1177,12 +1244,13 @@ impl Running {
             let send = |event| {
                 let _ = proxy.send_event(event);
             };
-            let work = AssertUnwindSafe(|| {
+            let work = || {
                 memories_engine::erase_faces(&folder, what, in_backups, &mut |share| {
                     send(UserEvent::Erasing(share));
                 })
-            });
-            let result = catch_unwind(work).unwrap_or_else(|_| Err("it was interrupted".into()));
+            };
+            let result = catch("the end of facial data", work)
+                .unwrap_or_else(|_| Err("it was interrupted".into()));
             send(UserEvent::Erased(result));
         });
     }
@@ -1777,9 +1845,37 @@ fn point(position: PhysicalPosition<f64>) -> Point {
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.guarded(event_loop, "resume", |app| app.on_resumed(event_loop));
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.guarded(event_loop, "suspend", Self::on_suspended);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.guarded(event_loop, "news", |app| app.on_news(event_loop, event));
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        self.guarded(event_loop, "a window", |app| {
+            app.on_window_event(event_loop, id, event);
+        });
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.guarded(event_loop, "before a pause", |app| {
+            app.on_about_to_wait(event_loop);
+        });
+    }
+}
+
+/// What [`App::guarded`] calls.
+impl App {
+    fn on_resumed(&mut self, event_loop: &ActiveEventLoop) {
         info!("resumed");
         if let Some(running) = &mut self.running {
             running.asleep = false;
+            running.shared.set_behind(false);
             // Here the focus says nothing about other apps.
             if cfg!(target_os = "ios") {
                 running.came_back();
@@ -1798,7 +1894,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn suspended(&mut self, _: &ActiveEventLoop) {
+    fn on_suspended(&mut self) {
         info!("suspended");
         if let Some(opening) = &mut self.opening {
             opening.asleep = true;
@@ -1810,6 +1906,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         };
         running.asleep = true;
+        running.shared.set_behind(true);
         // Android destroys what is behind them. On iOS they stay, and every new one
         // would add a layer to the window.
         if cfg!(target_os = "android") {
@@ -1819,7 +1916,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn on_news(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let now = self.start.elapsed().as_secs_f64();
         let event = match (event, &mut self.opening) {
             (UserEvent::CardLost(why), _) => {
@@ -1871,6 +1968,12 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::ExportFolder(what, path) => running.shared.export_picked(what, path),
             UserEvent::SecondDisk(path) => running.shared.second_disk_picked(path),
             UserEvent::BackupFolder(path) => running.shared.backup_picked(Some(path)),
+            // Nothing is there that could get lost.
+            UserEvent::Backup(_, path)
+                if matches!(running.shared.absence(), Some(Absence::Damaged(..))) =>
+            {
+                running.go_back(path);
+            }
             UserEvent::Backup(window, path) => {
                 if let Some(open) = running.window(window) {
                     open.viewer().ask_to_restore(path, None);
@@ -1938,7 +2041,7 @@ impl ApplicationHandler<UserEvent> for App {
         running.redraw_all();
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn on_window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let now = self.start.elapsed().as_secs_f64();
         if let Some(opening) = &mut self.opening {
             return opening.event(event_loop, event, now);
@@ -2103,7 +2206,7 @@ impl ApplicationHandler<UserEvent> for App {
         running.input(id, input, now);
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn on_about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let mut wake: Option<Instant> = None;
         if self.shaders.is_some() {
@@ -2115,6 +2218,9 @@ impl ApplicationHandler<UserEvent> for App {
             wake = Some(now + SHADER_CHECK);
         }
         if let Some(running) = &mut self.running {
+            if running.shared.take_stopped() {
+                running.start_engine_again(now);
+            }
             let hidden = running.windows.iter().all(OpenWindow::is_hidden);
             running.shared.set_hidden(hidden);
             if let Some(at) = running.stay_awake(now) {

@@ -787,6 +787,60 @@ fn a_missing_library_is_asked_for() {
     assert!(test.viewer.target_rect(SETTINGS).is_some());
 }
 
+#[test]
+fn a_damaged_library_can_be_had_back_with_one_click() {
+    use memories_engine::{Backup, Reason, WayBack};
+    const MEND: u64 = 1125;
+    const ANOTHER: u64 = 1126;
+    const NOT_NOW: u64 = 1124;
+    let Some(mut test) = Test::new() else { return };
+    let way = |whole| WayBack {
+        backup: Backup {
+            path: "/library/backups/memories-2026-12-25-143205.db".into(),
+            reason: Reason::Usual,
+            date: "2026-12-25 14:32".into(),
+            made: std::time::SystemTime::UNIX_EPOCH,
+        },
+        whole,
+    };
+    let other = [
+        (ANOTHER, Action::PickBackup),
+        (NEW_LIBRARY, Action::BeginAnew),
+    ];
+    for (way, visible) in [
+        (Some(way(true)), true),
+        (Some(way(false)), false),
+        (None, false),
+    ] {
+        let back = way.as_ref().map(|way| way.backup.path.clone());
+        let mend = back.map(|path| (MEND, Action::Restore(path)));
+        let damaged = Absence::Damaged(way, visible);
+        test.shared.set_absence(Some(damaged));
+        let expected: Vec<_> = mend.into_iter().chain(other.clone()).collect();
+        for size in [[800.0, 600.0], [360.0, 640.0], [320.0, 480.0]] {
+            test.viewer.resize(size, 1.0);
+            test.rest();
+            let count = expected.len() + usize::from(visible);
+            assert_eq!(test.viewer.targets().len(), count, "{size:?}");
+            for (id, rect) in test.viewer.targets() {
+                let inside = rect.x >= 0.0 && rect.y >= 0.0;
+                let inside = inside && rect.x + rect.w <= size[0] && rect.y + rect.h <= size[1];
+                assert!(inside && rect.h >= 48.0, "{id} at {rect:?} in {size:?}");
+            }
+        }
+        for (id, action) in expected {
+            test.tap_control(Touch, id);
+            assert_eq!(test.viewer.take_actions(), [action]);
+        }
+    }
+    // The photos can still be looked at.
+    test.shared
+        .set_absence(Some(Absence::Damaged(Some(way(true)), true)));
+    test.rest();
+    test.tap_control(Touch, NOT_NOW);
+    assert_eq!(test.shared.absence(), None);
+}
+
 /// The colors of groups instead of labels, the key to them, and the list of all groups.
 #[test]
 fn groups_have_colors_and_a_list_where_they_are_changed() {

@@ -1,0 +1,4 @@
+# Panics are stopped in one place. See "Failures" in docs/architecture.md.
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "use memories_faults::catch" },
+]

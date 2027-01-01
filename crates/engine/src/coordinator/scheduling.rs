@@ -9,6 +9,119 @@ impl Coordinator {
         let _scope = scope("engine: schedule");
         self.close_batches();
         let now = Instant::now();
+        self.sample(now);
+        self.look_at_memory(now);
+        self.schedule_bringing();
+        self.schedule_export();
+        if self.troubles.hold() {
+            self.look_for_room(now);
+        } else {
+            self.begin_work(now);
+        }
+
+        let long_ago = self
+            .last_layout
+            .is_none_or(|at| at.elapsed() >= super::soon(HASH_INTERVAL));
+        if self.hashes_new && (self.is_resting() || long_ago) {
+            self.hashes_new = false;
+            self.layout_needed = true;
+        }
+        let waited = self
+            .last_layout
+            .is_none_or(|at| at.elapsed() >= super::soon(LAYOUT_INTERVAL));
+        if self.layout_needed && !self.layout_running && waited {
+            self.start_layout();
+        }
+
+        self.progress = Progress {
+            folders_scanning: self.scanning.len(),
+            scanning: self.scanning.iter().min_by_key(|folder| folder.0).copied(),
+            found: self.found.load(Relaxed),
+            planning: self.planning.is_some(),
+            consolidating: self.consolidating.is_some()
+                || self
+                    .bringing
+                    .as_ref()
+                    .is_some_and(|b| b.how == Bring::Gather)
+                || self
+                    .to_bring
+                    .iter()
+                    .any(|(_, how, ..)| *how == Bring::Gather),
+            reading: self.files.front().map(|(folder, _)| *folder),
+            bringing: match &self.bringing {
+                None => match &self.planning {
+                    // The next batch of a phone is on its way.
+                    Some(Asking { so_far, all, .. }) if *all > 0 => {
+                        let done = so_far.photos + so_far.known + so_far.failed;
+                        [all.saturating_sub(done).max(1), *all]
+                    }
+                    planning => [planning.is_some() as usize + self.to_bring.len(); 2],
+                },
+                Some(b) => {
+                    let done = b.result.photos + b.result.known + b.result.failed;
+                    [b.photos.saturating_sub(done).max(1), b.photos.max(1)]
+                }
+            },
+            converting: self.converting,
+            backing_up: self.backing_up,
+            exporting: self.exporting.iter().fold([0; 2], |[left, all], next| {
+                let done = next.result.done + next.result.failed;
+                [left + next.all - done, all + next.all]
+            }),
+            removing: match &self.removing {
+                None => [0; 2],
+                Some(removing) => [removing.left.max(1), removing.all],
+            },
+            files_left: self
+                .files
+                .iter()
+                .map(|(_, files)| files.len())
+                .sum::<usize>()
+                + self.files_in_jobs,
+            thumbs_left: self.missing.len().saturating_sub(self.ahead.len()) + self.making.len(),
+            merging: self.merging,
+            lightroom: self.sources_due || self.reading_sources && self.reading_for_user,
+            background: self.quiet_work(),
+            file: String::new(),
+            unreadable: match self.failed.len() == self.progress.unreadable.len() {
+                true => std::mem::take(&mut self.progress.unreadable),
+                false => self.failed.iter().copied().collect(),
+            },
+            ..self.progress
+        };
+        let Progress {
+            files_left,
+            thumbs_left,
+            bringing,
+            exporting,
+            removing,
+            ..
+        } = &self.progress;
+        if files_left + thumbs_left + bringing[0] + exporting[0] + removing[0] > 0 {
+            let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+            self.progress.file.clone_from(&file);
+        }
+        if self.last_report.elapsed() >= super::soon(REPORT_INTERVAL) {
+            if self.tiny_changed {
+                self.last_report = now;
+                self.send_tiny();
+            }
+            if self.progress != self.reported {
+                self.last_report = now;
+                self.reported = self.progress.clone();
+                self.events.send(Event::Progress(self.progress.clone()));
+            }
+        }
+    }
+
+    /// Nothing is read from photos or made of them.
+    fn is_resting(&self) -> bool {
+        self.scanning.is_empty() && self.file_jobs == 0 && self.making.is_empty()
+    }
+
+    /// Work that nobody waits for, or that fills the library.
+    fn begin_work(&mut self, now: Instant) {
+        self.check_library(now);
         let due: Vec<FolderId> = self
             .scan_at
             .iter()
@@ -45,10 +158,6 @@ impl Coordinator {
         if self.count_at <= now {
             self.count_at = now + super::soon(COUNT_INTERVAL);
         }
-        self.sample(now);
-        self.look_at_memory(now);
-        self.schedule_bringing();
-        self.schedule_export();
         while self.file_jobs < 2 * PARALLEL_READS {
             let Some((folder, files)) = self.files.pop_front() else {
                 break;
@@ -151,7 +260,7 @@ impl Coordinator {
             }
         }
 
-        let idle = self.scanning.is_empty() && self.file_jobs == 0 && self.making.is_empty();
+        let idle = self.is_resting();
         if let Some(after) = self
             .raw_pass
             .after
@@ -264,100 +373,6 @@ impl Coordinator {
         let rested = |at: Instant| at.elapsed() >= super::soon(SEARCH_INTERVAL);
         if idle && self.search_due && !self.searching && self.last_search.is_none_or(rested) {
             self.search(Priority::Maintenance);
-        }
-
-        let long_ago = self
-            .last_layout
-            .is_none_or(|at| at.elapsed() >= super::soon(HASH_INTERVAL));
-        if self.hashes_new && (idle || long_ago) {
-            self.hashes_new = false;
-            self.layout_needed = true;
-        }
-        let waited = self
-            .last_layout
-            .is_none_or(|at| at.elapsed() >= super::soon(LAYOUT_INTERVAL));
-        if self.layout_needed && !self.layout_running && waited {
-            self.start_layout();
-        }
-
-        self.progress = Progress {
-            folders_scanning: self.scanning.len(),
-            scanning: self.scanning.iter().min_by_key(|folder| folder.0).copied(),
-            found: self.found.load(Relaxed),
-            planning: self.planning.is_some(),
-            consolidating: self.consolidating.is_some()
-                || self
-                    .bringing
-                    .as_ref()
-                    .is_some_and(|b| b.how == Bring::Gather)
-                || self
-                    .to_bring
-                    .iter()
-                    .any(|(_, how, ..)| *how == Bring::Gather),
-            reading: self.files.front().map(|(folder, _)| *folder),
-            bringing: match &self.bringing {
-                None => match &self.planning {
-                    // The next batch of a phone is on its way.
-                    Some(Asking { so_far, all, .. }) if *all > 0 => {
-                        let done = so_far.photos + so_far.known + so_far.failed;
-                        [all.saturating_sub(done).max(1), *all]
-                    }
-                    planning => [planning.is_some() as usize + self.to_bring.len(); 2],
-                },
-                Some(b) => {
-                    let done = b.result.photos + b.result.known + b.result.failed;
-                    [b.photos.saturating_sub(done).max(1), b.photos.max(1)]
-                }
-            },
-            converting: self.converting,
-            backing_up: self.backing_up,
-            exporting: self.exporting.iter().fold([0; 2], |[left, all], next| {
-                let done = next.result.done + next.result.failed;
-                [left + next.all - done, all + next.all]
-            }),
-            removing: match &self.removing {
-                None => [0; 2],
-                Some(removing) => [removing.left.max(1), removing.all],
-            },
-            files_left: self
-                .files
-                .iter()
-                .map(|(_, files)| files.len())
-                .sum::<usize>()
-                + self.files_in_jobs,
-            thumbs_left: self.missing.len().saturating_sub(self.ahead.len()) + self.making.len(),
-            merging: self.merging,
-            lightroom: self.sources_due || self.reading_sources && self.reading_for_user,
-            background: self.quiet_work(),
-            file: String::new(),
-            unreadable: match self.failed.len() == self.progress.unreadable.len() {
-                true => std::mem::take(&mut self.progress.unreadable),
-                false => self.failed.iter().copied().collect(),
-            },
-            ..self.progress
-        };
-        let Progress {
-            files_left,
-            thumbs_left,
-            bringing,
-            exporting,
-            removing,
-            ..
-        } = &self.progress;
-        if files_left + thumbs_left + bringing[0] + exporting[0] + removing[0] > 0 {
-            let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-            self.progress.file.clone_from(&file);
-        }
-        if self.last_report.elapsed() >= super::soon(REPORT_INTERVAL) {
-            if self.tiny_changed {
-                self.last_report = now;
-                self.send_tiny();
-            }
-            if self.progress != self.reported {
-                self.last_report = now;
-                self.reported = self.progress.clone();
-                self.events.send(Event::Progress(self.progress.clone()));
-            }
         }
     }
 

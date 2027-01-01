@@ -83,8 +83,7 @@ impl Watched {
         self.over.store(true, SeqCst);
         for fallback in fallbacks {
             // One that fails must not take the lane down.
-            let answer = std::panic::AssertUnwindSafe(|| (fallback.answer)(trouble));
-            let _ = std::panic::catch_unwind(answer);
+            let _ = memories_faults::catch("an answer", || (fallback.answer)(trouble));
         }
     }
 

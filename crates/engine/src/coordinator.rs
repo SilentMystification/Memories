@@ -47,19 +47,19 @@ use memories_catalog::{
 use memories_catalog::{Snapshot, PERSON};
 use memories_cluster::{layout_name, Criterion, Period, Places, Shape, MOST_CRITERIA};
 use memories_core::{FolderId, KnownLens, PhotoId, Priority, Settings, ThumbSize};
+use memories_faults::{Fault, Journal};
 use memories_ingest::FoundFile;
-use memories_log::{debug, info, warn, LevelFilter};
+use memories_log::{debug, error, info, warn, LevelFilter};
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
 use memories_thumbdb::{Options, Reader, ThumbDb};
 use notify::Watcher as _;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 mod removal;
@@ -67,6 +67,7 @@ mod requests;
 mod scheduling;
 mod settings;
 mod sources;
+mod trouble;
 
 /// Files whose metadata is read by one job and stored in one command.
 const METADATA_BATCH: usize = 64;
@@ -327,6 +328,17 @@ pub(crate) enum Command {
     WatchSpace(PathBuf),
     /// Disks with little space left.
     SpaceFound(Vec<LowSpace>),
+    /// Something about the library itself has failed.
+    Fault(Fault),
+    /// Whether the disk of the library has space again.
+    Room(bool),
+    /// The check has found nothing wrong.
+    LibraryGood,
+    PretendFull(bool),
+    /// See [`crate::Engine::set_behind`].
+    Behind(bool),
+    /// Its thumbnails could not be stored, and not because of the photo.
+    ThumbWaits(PhotoId),
     /// Whether duplicates go before.
     Consolidate(PathBuf, bool),
     RemovalsChosen(Vec<Removal>),
@@ -731,6 +743,8 @@ struct Coordinator {
     /// Disks that the user was told about.
     low: Vec<LowSpace>,
     shortage: Shortage,
+    troubles: trouble::Troubles,
+    journal: Arc<Journal>,
     /// The last look at the memory.
     memory_at: Option<Instant>,
     pretended: Option<Memory>,
@@ -822,8 +836,18 @@ pub(crate) fn run(
     ));
     let (catalog, db) = match opened {
         Ok(opened) => opened,
-        Err(message) => return events.send(Event::Fatal(message)),
+        Err(Unopened::Fatal(message)) => return events.send(Event::Fatal(message)),
+        Err(Unopened::Damaged(why)) => {
+            error!("the library is damaged: {why}");
+            let way = backup::way_back(&data_dir, &data_dir.join(BACKUPS));
+            return events.send(Event::LibraryDamaged(way));
+        }
     };
+    let (journal, past) = match in_memory {
+        true => (Journal::none(), Default::default()),
+        false => Journal::open(&data_dir, &this_build()),
+    };
+    let _open = Open::new(&journal);
     let reader = db.reader();
     let preferences = settings::load(&catalog);
     let notices = catalog.setting(NOTICES).ok().flatten();
@@ -864,7 +888,6 @@ pub(crate) fn run(
     let store = {
         let (db, commands) = (Mutex::new(db), Mutex::new(commands.clone()));
         let catalog = catalog.clone();
-        let events = Mutex::new(events.clone());
         let config = LaneConfig::new("store", 1, cores * 2).batches(64, u64::MAX);
         let answers = own.clone();
         let fallback = move |store: &work::Store| {
@@ -872,7 +895,7 @@ pub(crate) fn run(
             let failed = Command::ThumbFailed(photo);
             failing::of_photo("store a thumbnail", photo, &answers, failed)
         };
-        let handler = move |jobs| work::store(&db, &catalog, jobs, &commands, &events);
+        let handler = move |jobs| work::store(&db, &catalog, jobs, &commands);
         scheduler.add_watched_lane(config, handler, fallback)
     };
     let reads = {
@@ -955,6 +978,7 @@ pub(crate) fn run(
     let context = Arc::new(Context {
         recognizer,
         blurred: Default::default(),
+        journal: journal.clone(),
         out,
         library: data_dir.clone(),
         last_original: last_original.clone(),
@@ -1082,6 +1106,8 @@ pub(crate) fn run(
         watch: None,
         last_original,
         shortage: Shortage::None,
+        troubles: Default::default(),
+        journal,
         memory_at: None,
         pretended: None,
         back_up_at: Instant::now() + BACKUP_INTERVAL.saturating_sub(age),
@@ -1146,30 +1172,91 @@ pub(crate) fn run(
         reported: Progress::default(),
         last_report: Instant::now(),
     }
-    .run(&inbox);
+    .run(&inbox, past);
     // Workers stop here. The catalog finishes its writes when dropped.
     drop(scheduler);
     info!("library closed");
 }
 
-fn open(data_dir: &Path) -> Result<(Arc<Catalog>, ThumbDb), String> {
-    std::fs::create_dir_all(data_dir)
-        .map_err(|error| format!("Cannot create {}: {error}", data_dir.display()))?;
+/// Why there is no library.
+enum Unopened {
+    Fatal(String),
+    Damaged(String),
+}
+
+impl From<Error> for Unopened {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Damaged(why) => Self::Damaged(why),
+            error => Self::Fatal(error.to_string()),
+        }
+    }
+}
+
+/// Changes with each version and each build.
+fn this_build() -> String {
+    let file = std::env::current_exe().and_then(std::fs::metadata);
+    let made = file.and_then(|about| about.modified()).ok();
+    let made = made.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    let made = made.unwrap_or_default().as_secs();
+    format!("{} {made}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The libraries that are open.
+static OPEN: Mutex<Vec<Weak<Journal>>> = Mutex::new(Vec::new());
+
+/// Closes the journal when everything else has ended.
+struct Open(Arc<Journal>);
+
+impl Open {
+    fn new(journal: &Arc<Journal>) -> Self {
+        let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|other| other.strong_count() > 0);
+        all.push(Arc::downgrade(journal));
+        Self(journal.clone())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+pub(crate) fn end_in_order() {
+    let all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let all = all.iter().filter_map(Weak::upgrade);
+    all.for_each(|journal| journal.close());
+}
+
+fn open(data_dir: &Path) -> Result<(Arc<Catalog>, ThumbDb), Unopened> {
+    std::fs::create_dir_all(data_dir).map_err(|error| {
+        Unopened::Fatal(format!("Cannot create {}: {error}", data_dir.display()))
+    })?;
     // The thumbnail database is locked first, so a second instance of the app
     // stops before it touches the catalog.
     let db = ThumbDb::open(&data_dir.join("thumbs"), Options::default())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| Unopened::Fatal(error.to_string()))?;
     crate::erase::finish(data_dir);
     let path = data_dir.join(backup::CATALOG);
+    // There are only backups of libraries with photos, so this one has lost its contents. A new
+    // one in its place would look as if the user had never had any.
+    if backup::is_empty(&path) && !backup::backups(&data_dir.join(BACKUPS)).is_empty() {
+        return Err(Unopened::Damaged("the file is empty".into()));
+    }
     if path.exists() && (1..Catalog::FORMAT).contains(&backup::format(&path).unwrap_or(0)) {
         let folder = data_dir.join(BACKUPS);
         match backup::back_up(&path, &folder, backup::Reason::Upgrade) {
             Ok(made) => info!("backup before the upgrade: {}", made.display()),
-            Err(error) => return Err(format!("No backup before the upgrade is possible: {error}")),
+            Err(error @ Error::Damaged(_)) => return Err(error.into()),
+            Err(error) => {
+                let text = format!("No backup before the upgrade is possible: {error}");
+                return Err(Unopened::Fatal(text));
+            }
         }
-        backup::tidy(&folder);
+        backup::tidy(&folder, backup::begun(&path));
     }
-    let catalog = Catalog::open(&path).map_err(|error| error.to_string())?;
+    let catalog = Catalog::open(&path)?;
     Ok((Arc::new(catalog), db))
 }
 
@@ -1271,7 +1358,8 @@ enum Stage {
 }
 
 impl Coordinator {
-    fn run(mut self, inbox: &Receiver<Command>) {
+    fn run(mut self, inbox: &Receiver<Command>, past: memories_faults::Past) {
+        self.begin_after(past);
         self.rescan();
         self.sources_changed();
         self.resume();
@@ -1319,13 +1407,15 @@ impl Coordinator {
     /// Somebody waits for that, and nothing runs or has to be told.
     fn is_quiet(&self) -> bool {
         let looks = [self.may_find_cameras(), self.misses_drives()];
+        // What may not begin is not waited for.
+        let waits = self.troubles.hold();
         !self.questions.is_empty()
-            && !(self.looks_due[0] && looks[0] || self.looks_due[1] && looks[1])
-            && (self.held || !(self.search_due || self.hashes_new))
+            && (waits || !(self.looks_due[0] && looks[0] || self.looks_due[1] && looks[1]))
+            && (waits || self.held || !(self.search_due || self.hashes_new))
             && !(self.layout_needed || self.layout_running || self.tiny_changed)
             && self.progress == self.reported
             // A change that the system told of waits a little for more of them.
-            && self.scan_at.is_empty()
+            && (waits || self.scan_at.is_empty())
             && (self.held || self.work.is_idle())
             && self.headers.is_idle()
             && self.reads.is_idle()
@@ -1336,8 +1426,7 @@ impl Coordinator {
     /// An error in one command must not end all others, or the program would still be there,
     /// but do nothing any more.
     fn try_to_handle(&mut self, command: Command) {
-        let handle = AssertUnwindSafe(|| self.handle(command));
-        if catch_unwind(handle).is_err() {
+        if memories_faults::catch("a command", || self.handle(command)).is_err() {
             self.problem("Something in Memories failed. Other tasks continue.");
         }
     }
@@ -1461,7 +1550,7 @@ impl Coordinator {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        let mut deadlines: Vec<Instant> = self.scan_at.values().copied().collect();
+        let mut deadlines: Vec<Instant> = Vec::new();
         if self.layout_needed && !self.layout_running {
             deadlines.extend(self.last_layout.map(|at| at + soon(LAYOUT_INTERVAL)));
         }
@@ -1474,6 +1563,16 @@ impl Coordinator {
         if self.is_counting() {
             deadlines.push(self.count_at);
         }
+        deadlines.extend(self.memory_at.map(|at| at + MEMORY_REST));
+        let watch = self.watch.as_ref().filter(|w| !w.busy);
+        deadlines.extend(watch.map(|watch| watch.next));
+        if self.troubles.hold() {
+            // Nothing else begins.
+            deadlines.extend(self.troubles.deadline());
+            return deadlines.into_iter().min();
+        }
+        deadlines.extend(self.scan_at.values());
+        deadlines.extend(self.troubles.check_at().filter(|_| self.is_settled()));
         if !self.sources.is_empty() && !self.reading_sources && self.is_settled() {
             deadlines.push(self.look_at);
         }
@@ -1493,9 +1592,6 @@ impl Coordinator {
         if self.preferences.updates && self.program.is_some() {
             deadlines.push(self.update_at);
         }
-        deadlines.extend(self.memory_at.map(|at| at + MEMORY_REST));
-        let watch = self.watch.as_ref().filter(|w| !w.busy);
-        deadlines.extend(watch.map(|watch| watch.next));
         deadlines.into_iter().min()
     }
 

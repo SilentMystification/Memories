@@ -232,6 +232,12 @@ enum Topic {
     Later(u32),
     /// A disk is nearly full.
     Space,
+    /// The disk of the library is full, so work waits.
+    Room,
+    /// Work waits because the program ended too often.
+    Careful,
+    /// Files that are not opened any more.
+    LeftOut,
     /// What the user has just changed.
     Change,
     /// A new version of the program.
@@ -1015,6 +1021,55 @@ impl Notices {
             note,
             &[LOW_SPACE.into()],
         );
+    }
+
+    /// The disk of the library is full, or has space again.
+    pub fn no_room(&mut self, disk: Option<&LowSpace>) {
+        let Some(disk) = disk else {
+            self.close_topic(Topic::Room);
+            return self.confirm("The disk has space again. Memories continues its work");
+        };
+        let title = "The disk of your library is full";
+        let note = format!(
+            "Memories waits. Make some space, and it continues by itself. Only {} are free where \
+             {} is",
+            bytes(disk.free),
+            disk.folder.display()
+        );
+        self.tell_system(title, &note);
+        self.show(Topic::Room, Kind::Critical, title, note, &[]);
+    }
+
+    /// Work in the background waits after many crashes, or goes on.
+    pub fn careful(&mut self, careful: bool) {
+        if !careful {
+            return self.close_topic(Topic::Careful);
+        }
+        let title = "Memories has stopped several times";
+        let note = "Your photos are safe. To prevent this, work in the background waits now. \
+                    Select Refresh library in the settings to continue it";
+        self.show(Topic::Careful, Kind::Critical, title, note.into(), &[]);
+    }
+
+    /// The program ended twice while it read these.
+    pub fn left_out(&mut self, files: &[PathBuf]) {
+        let Some(first) = files.first() else { return };
+        let name = first.file_name().unwrap_or_default().to_string_lossy();
+        let what = match files.len() {
+            1 => name.into_owned(),
+            count => format!("{name} and {}", counted(count - 1, "other file")),
+        };
+        let title = format!("{} left out", counted(files.len(), "file"));
+        let note = format!(
+            "Memories stopped two times while it read {what}. It does not open {} any more. Select \
+             Refresh library in the settings to try again",
+            if files.len() == 1 { "it" } else { "them" }
+        );
+        self.show(Topic::LeftOut, Kind::Critical, &title, note, &[]);
+    }
+
+    pub fn library_damaged(&mut self) {
+        self.critical("Your library is damaged. What you change now is not saved");
     }
 
     /// Confirms something that is not visible otherwise.
@@ -2388,6 +2443,35 @@ mod tests {
         let cards = notices.cards.iter();
         let critical = cards.filter(|card| card.notice.kind == Kind::Critical);
         assert_eq!(critical.count(), 3);
+    }
+
+    #[test]
+    fn a_full_disk_is_told_until_there_is_space() {
+        let (_, mut notices) = started();
+        let disk = LowSpace {
+            folder: "/library".into(),
+            free: 3 << 20,
+            total: 1 << 30,
+        };
+        notices.no_room(Some(&disk));
+        notices.no_room(Some(&disk));
+        notices.careful(true);
+        notices.left_out(&["/photos/a.mov".into(), "/photos/b.mov".into()]);
+        let open = |notices: &Notices| {
+            let cards = notices.cards.iter().filter(|card| !card.closing);
+            let titles = cards.map(|card| card.notice.title.clone());
+            titles.collect::<Vec<_>>()
+        };
+        let told = open(&notices);
+        assert_eq!(told.len(), 3, "{told:?}");
+        assert!(told.contains(&"2 files left out".into()), "{told:?}");
+        pass(&mut notices, LONG_AFTER, true);
+        assert_eq!(open(&notices).len(), 3, "they stay");
+        notices.no_room(None);
+        notices.careful(false);
+        let told = open(&notices);
+        assert!(!told.iter().any(|title| title.contains("is full")));
+        assert!(told.contains(&"2 files left out".into()), "{told:?}");
     }
 
     #[test]
