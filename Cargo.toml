@@ -61,6 +61,8 @@ image-webp = "0.2"
 # Only for old and rare types. Others have decoders of their own.
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "ff", "hdr", "ico", "pnm", "qoi", "tga"] }
 tiff = "0.11"
+jxl-oxide = { version = "0.12", default-features = false }
+hayro-jpeg2000 = { version = "0.6", default-features = false, features = ["simd"] }
 pollster = "1"
 log = { version = "0.4", features = ["std"] }
 kamadak-exif = "0.6"

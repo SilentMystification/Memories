@@ -1,9 +1,12 @@
 //! TIFF, WebP, GIF and rarer files. Cameras rarely make them, but scanners, editors and the web
 //! do.
 
+mod modern;
+mod psd;
+
 use crate::image::{message, over_white, Error, Image};
 use ::image::{DynamicImage, ImageFormat, ImageReader};
-use std::io::{BufRead, Cursor, Seek, SeekFrom};
+use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
 use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 use tiff::ColorType;
@@ -13,6 +16,9 @@ pub enum Kind {
     Tiff,
     WebP,
     Gif,
+    JpegXl,
+    Jpeg2000,
+    Photoshop,
     /// Old or rare, such as BMP.
     Rare(ImageFormat),
 }
@@ -32,6 +38,15 @@ pub fn kind<T: BufRead + Seek>(file: &mut T) -> Option<Kind> {
     }
     if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
         return Some(Kind::Gif);
+    }
+    for (is, kind) in [
+        (modern::is_jxl(&head), Kind::JpegXl),
+        (modern::is_jp2(&head), Kind::Jpeg2000),
+        (psd::is_psd(&head), Kind::Photoshop),
+    ] {
+        if is {
+            return Some(kind);
+        }
     }
     if !head.starts_with(b"II*\0") && !head.starts_with(b"MM\0*") {
         return rare(&head, file).map(Kind::Rare);
@@ -103,14 +118,42 @@ pub(crate) fn kind_of(file: &[u8]) -> Option<Kind> {
     kind(&mut Cursor::new(file))
 }
 
-/// As stored, before it is turned.
-pub fn size<T: BufRead + Seek>(kind: Kind, file: T) -> Option<(u32, u32)> {
+/// All of a file, up to a size that no picture has.
+fn whole<T: BufRead + Seek>(mut file: T) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    file.by_ref().take(4 << 30).read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+/// The EXIF of files in which other programs do not find it.
+pub fn exif<T: BufRead + Seek>(kind: Kind, file: T) -> Option<Vec<u8>> {
+    match kind {
+        Kind::JpegXl => modern::exif_of_jxl(&whole(file)?),
+        Kind::Photoshop => psd::resource(&whole(file)?, 1058).map(<[u8]>::to_vec),
+        _ => None,
+    }
+}
+
+/// Whether its pixels are decoded the right way up, whatever is said about it.
+pub fn is_turned(kind: Kind) -> bool {
+    kind == Kind::JpegXl
+}
+
+/// As stored, before it is turned. See [`is_turned`].
+pub fn size<T: BufRead + Seek>(kind: Kind, mut file: T) -> Option<(u32, u32)> {
     match kind {
         Kind::Tiff => Decoder::new(file).ok()?.dimensions().ok(),
         Kind::WebP => Some(image_webp::WebPDecoder::new(file).ok()?.dimensions()),
         Kind::Gif => {
             let decoder = gif::DecodeOptions::new().read_info(file).ok()?;
             Some((decoder.width().into(), decoder.height().into()))
+        }
+        Kind::JpegXl => modern::size_of_jxl(&whole(file)?),
+        Kind::Jpeg2000 => modern::size_of_jp2(&whole(file)?),
+        Kind::Photoshop => {
+            let mut head = [0; 26];
+            file.read_exact(&mut head).ok()?;
+            psd::size(&head)
         }
         Kind::Rare(format) => ImageReader::with_format(file, format)
             .into_dimensions()
@@ -130,6 +173,9 @@ pub(crate) fn icc(file: &[u8]) -> Option<Vec<u8>> {
             let mut decoder = image_webp::WebPDecoder::new(data).ok()?;
             decoder.icc_profile().ok()?
         }
+        Kind::JpegXl => modern::icc_of_jxl(file),
+        Kind::Jpeg2000 => modern::icc_of_jp2(file),
+        Kind::Photoshop => psd::resource(file, 1039).map(<[u8]>::to_vec),
         Kind::Gif | Kind::Rare(_) => None,
     }
 }
@@ -150,6 +196,9 @@ pub(crate) fn decode(kind: Kind, file: &[u8]) -> Result<Image, Error> {
             Ok(Image { width, height, rgb })
         }
         Kind::Gif => decode_gif(file),
+        Kind::JpegXl => modern::decode_jxl(file),
+        Kind::Jpeg2000 => modern::decode_jp2(file),
+        Kind::Photoshop => psd::decode(file),
         Kind::Rare(format) => decode_rare(format, file),
     }
 }
@@ -366,6 +415,15 @@ mod tests {
     }
 
     #[test]
+    fn newer_files_and_those_of_photoshop_are_decoded() {
+        is_the_picture(include_bytes!("../tests/data/lossy.jxl"), COLORS, 3);
+        is_the_picture(include_bytes!("../tests/data/photo.jxl"), COLORS, 0);
+        is_the_picture(include_bytes!("../tests/data/simple.jp2"), COLORS, 1);
+        is_the_picture(include_bytes!("../tests/data/simple.psd"), COLORS, 0);
+        is_the_picture(include_bytes!("../tests/data/simple.psb"), COLORS, 0);
+    }
+
+    #[test]
     fn a_page_of_a_fax_has_black_and_white() {
         let page = image::decode(include_bytes!("../tests/data/fax.tif")).unwrap();
         assert!(page.rgb.iter().all(|value| [0, 255].contains(value)));
@@ -390,7 +448,10 @@ mod tests {
     fn damaged_files_never_panic() {
         let bmp = include_bytes!("../tests/data/simple.dds");
         let ico = include_bytes!("../tests/data/simple.ico");
-        for file in [RGB, WEBP, GIF, bmp, ico] {
+        let jxl = include_bytes!("../tests/data/photo.jxl");
+        let jp2 = include_bytes!("../tests/data/simple.jp2");
+        let psd = include_bytes!("../tests/data/simple.psd");
+        for file in [RGB, WEBP, GIF, bmp, ico, jxl, jp2, psd] {
             for end in 0..file.len() {
                 let _ = image::decode(&file[..end]);
             }

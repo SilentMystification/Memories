@@ -130,8 +130,18 @@ impl Metadata {
         let mut head = Vec::new();
         file.by_ref().take(HEAD).read_to_end(&mut head).ok()?;
         file.rewind().ok()?;
-        let exif = exif::Reader::new().read_from_container(file);
-        Self::new(size, exif.ok(), &head)
+        let exif = match other::exif(kind, &mut *file) {
+            Some(exif) => exif::Reader::new().read_raw(exif),
+            None => {
+                file.rewind().ok()?;
+                exif::Reader::new().read_from_container(file)
+            }
+        };
+        let mut out = Self::new(size, exif.ok(), &head)?;
+        if other::is_turned(kind) {
+            (out.width, out.height, out.orientation) = (size.0, size.1, 1);
+        }
+        Some(out)
     }
 
     /// The size is that of what can be shown: the preview, or the sensor data if we develop it.
@@ -581,6 +591,32 @@ mod tests {
             assert_eq!(read.orientation, 6);
             assert_eq!(read.device.as_deref(), Some("Maker Model"));
             assert!(read.taken.is_some());
+        }
+        for (file, size, device) in [
+            (
+                &include_bytes!("../../codec/tests/data/lossy.jxl")[..],
+                (40, 24),
+                None,
+            ),
+            (
+                &include_bytes!("../../codec/tests/data/photo.jxl")[..],
+                (40, 24),
+                Some("Maker Model"),
+            ),
+            (
+                &include_bytes!("../../codec/tests/data/simple.psd")[..],
+                (40, 24),
+                Some("Maker Model"),
+            ),
+            (
+                &include_bytes!("../../codec/tests/data/simple.jp2")[..],
+                (40, 24),
+                None,
+            ),
+        ] {
+            let read = Metadata::parse(file).unwrap();
+            assert_eq!(((read.width, read.height), read.orientation), (size, 1));
+            assert_eq!(read.device.as_deref(), device);
         }
         let gif = include_bytes!("../../codec/tests/data/moving.gif");
         assert_eq!(Metadata::parse(gif).unwrap().width, 40);
