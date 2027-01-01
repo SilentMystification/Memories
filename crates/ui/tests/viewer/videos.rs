@@ -376,7 +376,9 @@ fn a_live_photo_is_one_photo_that_can_play() {
     test.input(Input::Key(Key::Space));
     test.until("the end", |t| t.viewer.video().ended);
     test.input(Input::Key(Key::Space));
-    test.until("it plays again", |t| !t.viewer.video().ended);
+    // At once: a slow computer draws the next frame only after the end of so short a video.
+    let again = test.viewer.video();
+    assert!(!again.ended && again.position == 0, "{again:?}");
 
     test.input(Input::Key(Key::Home));
     test.tap_control(Mouse, SEARCH);
