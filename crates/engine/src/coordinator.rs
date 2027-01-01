@@ -2062,6 +2062,7 @@ impl Coordinator {
             || old.grid != new.grid
             || old.calendar != new.calendar
             || old.bursts != new.bursts
+            || old.live != new.live
             || old.settings.max_thumb != new.settings.max_thumb;
         if changed {
             self.changed_by_user();

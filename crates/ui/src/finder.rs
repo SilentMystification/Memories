@@ -33,6 +33,7 @@ const LOCATION: Id = crate::widgets::Id(15);
 const TRIP: Id = crate::widgets::Id(17);
 const IMPORT: Id = crate::widgets::Id(18);
 const BURSTS: Id = crate::widgets::Id(43);
+const LIVE: Id = crate::widgets::Id(4398);
 const STARS: Id = crate::widgets::Id(1130);
 const COLORS: Id = crate::widgets::Id(1140);
 const FLAGS: Id = crate::widgets::Id(1150);
@@ -511,6 +512,12 @@ fn grouping(
     );
     if ui.toggle(BURSTS, toggle, name, note, preferences.bursts) {
         set(&|new| new.bursts = !new.bursts);
+    }
+    y += toggle.h + gap;
+    let toggle = Rect::new(left, y, width, 56.0 * s);
+    let (name, note) = ("Live Photos as one photo", "A photo and its short video");
+    if ui.toggle(LIVE, toggle, name, note, preferences.live) {
+        set(&|new| new.live = !new.live);
     }
     column.y = y + toggle.h + gap;
     change

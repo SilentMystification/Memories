@@ -11,6 +11,7 @@ The third column gives the word in the code, where it is different.
 | **File** | One file on a disk. | |
 | **Duplicate** | A second file with the same picture. | `copies` |
 | **Burst** | Photos taken quickly one after the other. One of them stands for all. | `bursts` |
+| **Live Photo** | A photo of a phone and the short video that it made with it. | `live` |
 | **Device** | The camera or phone that took a photo. | `Criterion::Device` |
 | **Folder** | A folder on a disk. | `source`, `folder` |
 | **Library** | All photos that the program knows, and all that you said about them. | `catalog` |

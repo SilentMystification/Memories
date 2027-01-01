@@ -93,7 +93,10 @@ impl Viewer {
                     self.close_panels();
                 } else if self.lets_go(at) && self.photo_under(at).is_none() {
                     // Beside all of them: only that, the view stays.
-                } else if self.screen.is_ready() && self.photo_under(at) == self.screen.index() {
+                } else if self.screen.is_ready()
+                    && !self.screen.is_live()
+                    && self.photo_under(at) == self.screen.index()
+                {
                     self.screen.toggle();
                 } else if !self.select(at) {
                     // This flies somewhere, so it waits until it is certain that no

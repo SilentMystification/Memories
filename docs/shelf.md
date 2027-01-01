@@ -39,7 +39,7 @@ The user agreed to these on 2026-12-31. They are not shelved.
 3. **All common file types, and the less common ones** (user, 2026-12-31: "We should support all common file types", "Unpopular formats should also be added"):
    - Done on 2027-01-01: all pictures, RAW files and videos that were agreed. PDF is a setting that is off at first. `docs/architecture.md` ("Other pictures", "Other videos") says how.
    - Known limits: RAW files of these old cameras show the preview in the file, not the sensor data. IIQ, MOS, MEF, FFF, MRW, SRF, SR2 and GPR were never tried with a real file. CRW of the PowerShot Pro70 and DNG without a preview (some Android phones) cannot be shown. FLV, OGV and DV cannot be played by Windows itself.
-4. **Live Photos**: join an iPhone photo and its short video into one.
+4. ~~**Live Photos**~~: done on 2027-01-01, by name, time and length. Not done: the videos that Google and Samsung phones put inside of a JPEG file.
 5. **Best photo of a burst**: suggest the sharpest one with open eyes. First asked for on 2026-12-26 ("finding the best of similar photos").
 6. **Cleanup page**: blurred photos, screenshots, very large videos and duplicates in one place. It only suggests.
 7. **Trip story**: a trip as a route on the map, with its photos in order of time.

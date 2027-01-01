@@ -1,5 +1,6 @@
 use crate::brackets::{self, without_brackets, Brackets};
 use crate::grouped::Grouped;
+use crate::live::{self, Live};
 use crate::near::Near;
 use crate::nest;
 use crate::reading::{self, Words};
@@ -158,6 +159,8 @@ pub struct Scene {
     /// Photos of the same scene with different exposures, from the darkest to the brightest, by
     /// the one that is shown for them.
     pub brackets: HashMap<PhotoId, Vec<PhotoId>>,
+    /// The videos of Live Photos, by their photo. They are shown nowhere else.
+    pub live: Arc<HashMap<PhotoId, PhotoId>>,
     /// Counts all photos of a burst. All zero for a window of its own.
     pub numbers: Numbers,
     /// Empty for a window of its own.
@@ -194,12 +197,17 @@ struct Copies {
     shown: Vec<u32>,
     once: Vec<u32>,
     versions: HashMap<u32, Vec<u32>>,
+    /// Whether videos of Live Photos are left out of `once`, and what was joined.
+    joined: bool,
+    live: Arc<Live>,
+    /// Rows of these videos.
+    films: Vec<u32>,
     /// `from`, with what the best version of a picture has borrowed from the others.
     photos: Arc<Columns>,
 }
 
 impl Copies {
-    fn of(snapshot: Snapshot, last: Option<&Scene>) -> (Snapshot, Arc<Self>) {
+    fn of(snapshot: Snapshot, joined: bool, last: Option<&Scene>) -> (Snapshot, Arc<Self>) {
         let known = last
             .and_then(|last| last.made.as_ref())
             .map(|made| &made.copies);
@@ -208,6 +216,7 @@ impl Copies {
             Arc::ptr_eq(&known.from, &snapshot.photos)
                 && known.folders[..] == snapshot.folders[..]
                 && known.trips == trips
+                && known.joined == joined
         };
         if let Some(known) = known.filter(same) {
             let mut snapshot = snapshot;
@@ -215,10 +224,14 @@ impl Copies {
             return (snapshot, known.clone());
         }
         let shown = snapshot.shown();
-        let (once, versions) = without_copies(&snapshot, &shown);
+        let (mut once, versions) = without_copies(&snapshot, &shown);
         let from = snapshot.photos.clone();
         let folders = snapshot.folders.iter().cloned().collect();
         let snapshot = with_guesses(with_borrowed_facts(snapshot, &versions));
+        let (live, films) = match joined {
+            true => live::join(&snapshot.photos, &mut once, &versions),
+            false => Default::default(),
+        };
         let copies = Self {
             from,
             trips,
@@ -226,6 +239,9 @@ impl Copies {
             shown,
             once,
             versions,
+            joined,
+            live: live.into(),
+            films,
             photos: snapshot.photos.clone(),
         };
         (snapshot, Arc::new(copies))
@@ -271,7 +287,14 @@ impl Series {
         }
         let photos = &copies.photos;
         let step = scope("layout: numbers").of(shown.len());
-        let numbers = Numbers::count(photos, &shown, &copies.versions, marks);
+        let mut numbers = Numbers::count(photos, &shown, &copies.versions, marks);
+        if !copies.live.is_empty() {
+            let films = shown
+                .iter()
+                .filter_map(|&row| copies.live.get(&photos.id[row as usize]));
+            let films = films.filter_map(|film| photos.position(*film));
+            numbers.size += films.map(|row| photos.file_size[row]).sum::<u64>();
+        }
         drop(step);
         let _scope = scope("layout: series").of(shown.len());
         let mut once = shown.clone();
@@ -400,6 +423,12 @@ impl Scene {
         photos.is_video(photo.row as usize)
             || matches!(kind, Some("GIF" | "WEBP"))
                 && !photos.edited.contains_key(&self.photo_id(index))
+    }
+
+    /// Whether a short video belongs to the photo.
+    pub fn is_live(&self, index: usize) -> bool {
+        let photo = self.photo_at(index);
+        photo.is_some_and(|photo| self.live.contains_key(&photo))
     }
 
     /// Milliseconds of a video, or 0 if this is none or nobody knows.
@@ -602,6 +631,8 @@ pub(crate) struct Request {
     pub today: i64,
     /// Shows one photo of each burst.
     pub bursts: bool,
+    /// Shows a Live Photo as one.
+    pub live: bool,
     /// The last one with everything in it. What would be the same is used again.
     pub last: Option<Arc<Scene>>,
     /// What was read in photos.
@@ -781,12 +812,13 @@ pub(crate) fn build(
         search,
         today,
         bursts,
+        live,
         last,
         words,
     } = request;
     let duplicates = duplicates.as_deref().map(Vec::as_slice);
     let step = scope("layout: versions").of(snapshot.photos.len());
-    let (snapshot, copies) = Copies::of(snapshot, last.as_deref());
+    let (snapshot, copies) = Copies::of(snapshot, live, last.as_deref());
     let (shown, mut once, versions) = (&copies.shown, copies.once.clone(), &copies.versions);
     let photos = Arc::clone(&snapshot.photos);
     let best = best_versions(versions);
@@ -857,13 +889,15 @@ pub(crate) fn build(
         scene.searches = searches.clone();
         scene.spots = spots.clone();
         scene.today = today;
+        scene.live = copies.live.clone();
         set_marks(scene, marks.clone(), grouped.clone(), last.as_deref());
     };
     let step = scope("layout: arrange").of(once.len());
     let mut arranged = 0;
     let left_out = || {
         let copies = versions.values().flat_map(|rows| &rows[1..]);
-        let mut copies: Vec<u32> = copies.chain(others.iter()).copied().collect();
+        let hidden = others.iter().chain(&series.copies.films);
+        let mut copies: Vec<u32> = copies.chain(hidden).copied().collect();
         copies.sort_unstable();
         copies
     };
@@ -1732,6 +1766,7 @@ fn assemble(
         partly: false,
         bursts: HashMap::new(),
         brackets: HashMap::new(),
+        live: Default::default(),
         numbers: Numbers::default(),
         duplicates: duplicates.is_some(),
         epoch,
@@ -1944,7 +1979,7 @@ mod tests {
         }]);
         let marks = Arc::new(HashMap::new());
         let make = |snapshot: Snapshot, marks: &Arc<_>, bursts, last: Option<&Scene>| {
-            let (_, copies) = Copies::of(snapshot, last);
+            let (_, copies) = Copies::of(snapshot, true, last);
             let series = Series::of(&copies, copies.once.clone(), marks, (bursts, false), last);
             Scene {
                 made: Some(Arc::new(Made { copies, series })),

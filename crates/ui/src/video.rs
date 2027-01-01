@@ -206,6 +206,8 @@ pub struct Screen {
     grown: bool,
     /// It begins to play as soon as it can.
     begins: bool,
+    /// It belongs to a photo, which is shown unless it plays.
+    live: bool,
     /// The user was told why it cannot be played.
     told: bool,
     /// The user was told why it cannot be heard.
@@ -277,6 +279,15 @@ impl Screen {
         others.drain(..many);
     }
 
+    /// The user looks at a photo with a short video.
+    pub fn belongs_to_photo(&mut self, live: bool) {
+        self.live = live;
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
     pub fn plays(&self) -> bool {
         self.player.is_some() && self.state.playing && !self.state.ended
     }
@@ -336,7 +347,7 @@ impl Screen {
             self.grown = false;
             self.pause();
         } else if !self.grown && share >= 1.0 {
-            (self.grown, self.begins, self.idle) = (true, true, 0.0);
+            (self.grown, self.begins, self.idle) = (true, !self.live, 0.0);
         } else if self.grown && share < LEFT {
             (self.grown, self.begins) = (false, false);
         }
@@ -351,7 +362,8 @@ impl Screen {
 
     /// Why it cannot be played, once, and not before the user looks at it.
     pub fn news(&mut self) -> Option<String> {
-        if !self.open || self.told {
+        // Nobody has asked to see the video of a photo.
+        if !self.open || self.told || self.live {
             return None;
         }
         self.told = self.error.is_some();
@@ -460,8 +472,9 @@ impl Screen {
     ) -> bool {
         self.idle += seconds;
         if self.player.is_none() {
-            self.shown = 1.0;
-            return self.subject.is_some() && !self.asked;
+            let waits = self.live && self.idle < PATIENCE;
+            self.shown = (!self.live || waits) as u32 as f32;
+            return self.subject.is_some() && !self.asked || waits;
         }
         self.sharpen(longest, steady);
         let Some(player) = &self.player else {
@@ -502,11 +515,12 @@ impl Screen {
             }
             None => {}
         }
-        let wanted = !self.state.playing || self.idle < PATIENCE || self.dragged.is_some();
+        let stays = !self.state.playing && !self.live;
+        let wanted = stays || self.idle < PATIENCE || self.dragged.is_some();
         let goal = wanted as u32 as f32;
         let step = (seconds / FADING) as f32;
         self.shown += (goal - self.shown).clamp(-step, step);
-        self.shown != goal || self.state.playing
+        self.shown != goal || self.state.playing || self.live && wanted
     }
 
     /// For pictures of this size. The last one is used again if it can be.
@@ -554,7 +568,8 @@ impl Screen {
 
     /// The picture, given how the photo in its place would be drawn in full.
     pub fn quad(&self, photo: &PhotoQuad) -> Option<PhotoQuad> {
-        self.frame.as_ref().filter(|_| self.open)?;
+        let covers = self.open && (!self.live || self.plays());
+        self.frame.as_ref().filter(|_| covers)?;
         Some(PhotoQuad {
             uv: [0.0, 0.0, 1.0, 1.0],
             layer: 0,

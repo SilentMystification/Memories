@@ -122,7 +122,9 @@ impl Viewer {
         let (scene, covered) = (self.scene.clone(), self.is_covered());
         let is_film =
             |index: &usize| *index < scene.base.len() && scene.may_play(*index) && !covered;
-        let opened = opened.filter(is_film).or_else(|| self.film_of_show());
+        let is_live = |index: &usize| scene.is_live(*index) && !covered;
+        let opened = opened.filter(|index| is_film(index) || is_live(index));
+        let opened = opened.or_else(|| self.film_of_show());
         let max = shared.preferences.settings.max_thumb;
         // The latest counts: what was just opened, what the user zooms in on, and then what
         // it was before.
@@ -137,6 +139,8 @@ impl Viewer {
         let subject = index.map(|index| (index, self.scene.photo_id(index)));
         let photo = subject.map(|(_, photo)| photo);
         self.screen.turn_to(photo, &mut self.others, now);
+        self.screen
+            .belongs_to_photo(index.is_some_and(|index| scene.is_live(index)));
         if let Some(video) = self.screen.look_at(subject, now) {
             shared.engine.open_video(video);
         }
@@ -737,7 +741,8 @@ impl Viewer {
             let changed = photos.edited.contains_key(&self.scene.photo_id(index));
             let length = length
                 .into_iter()
-                .chain(changed.then_some(Cow::Borrowed("Edited")));
+                .chain(changed.then_some(Cow::Borrowed("Edited")))
+                .chain(self.scene.is_live(index).then_some(Cow::Borrowed("Live")));
             for kind in names.chain(length) {
                 let width = shared.text.width(&kind, size) + 10.0 * s;
                 if width > room {

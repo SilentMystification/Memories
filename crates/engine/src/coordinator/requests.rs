@@ -817,6 +817,9 @@ impl Coordinator {
                 }
             }
             Command::Files(view, photos) => {
+                let live = photos.iter().filter_map(|photo| self.scene.live.get(photo));
+                let live: Vec<PhotoId> = live.copied().collect();
+                let photos = photos.into_iter().chain(live).collect();
                 let work = Work::Files(view, photos);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
@@ -832,7 +835,9 @@ impl Coordinator {
                 let _ = self.submit(Work::AsJpeg(view, photos, how), Priority::Visible, 0);
             }
             Command::OpenVideo(video) => {
-                self.submit(Work::OpenVideo(video), Priority::Visible, 0);
+                // Of a Live Photo, the video beside it.
+                let file = self.scene.live.get(&video).copied().unwrap_or(video);
+                self.submit(Work::OpenVideo(video, file), Priority::Visible, 0);
             }
             Command::Stereo(files) => {
                 self.submit(Work::Stereo(files), Priority::Visible, 0);

@@ -666,6 +666,7 @@ impl Coordinator {
             search: self.search_text.clone(),
             today: self.today,
             bursts: self.preferences.bursts,
+            live: self.preferences.live,
             last: self.last_arranged.clone(),
             words: self.desk.words(self.gallery.looks()),
         };

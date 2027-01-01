@@ -105,7 +105,7 @@ fn photo_of(work: &Work) -> Option<PhotoId> {
         Work::Thumbnail { photo, .. } | Work::Original { photo, .. } => Some(*photo),
         Work::Export(photo, _) | Work::Merge(photo, _) | Work::Plain(photo, _) => Some(*photo),
         Work::Recognition(job) => job.photo(),
-        Work::OpenVideo(photo) => Some(*photo),
+        Work::OpenVideo(photo, _) => Some(*photo),
         Work::Stereo(files) => files.first().copied(),
         _ => None,
     }
@@ -230,7 +230,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
             Tell(Command::Converting([0; 2])),
             Show(Event::Files(*view, Vec::new())),
         ],
-        Work::OpenVideo(video) => {
+        Work::OpenVideo(video, _) => {
             let failed = crate::video::Opened::Failed(why.into());
             vec![Show(Event::Video(*video, failed))]
         }

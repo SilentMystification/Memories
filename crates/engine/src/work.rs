@@ -260,7 +260,8 @@ pub(crate) enum Work {
     SecondDisk(PathBuf, Option<Arc<Vec<crate::Alone>>>, Arc<AtomicBool>),
     /// Reads the first of these files that has pictures for both eyes.
     Stereo(Vec<PhotoId>),
-    OpenVideo(PhotoId),
+    /// For a photo, this file.
+    OpenVideo(PhotoId, PhotoId),
     /// Where the files of these photos are.
     Files(ViewId, Vec<PhotoId>),
     /// The same, but as JPEG.
@@ -320,7 +321,7 @@ impl Work {
             Work::UndoSideFiles => "undo .xmp files",
             Work::SecondDisk(..) => "look at a second disk",
             Work::Stereo(_) => "3D",
-            Work::OpenVideo(_) => "open a video",
+            Work::OpenVideo(..) => "open a video",
             Work::Files(..) => "look for the files of photos",
             Work::AsJpeg(..) => "make JPEG files",
         }
@@ -1254,10 +1255,10 @@ impl Context {
                 let made = self.as_jpeg(photos, how, &cancelled);
                 self.event(Event::Files(*view, made));
             }
-            Work::OpenVideo(video) => {
+            Work::OpenVideo(video, file) => {
                 let events = self.out.events.lock();
                 let waker = events.unwrap_or_else(PoisonError::into_inner).waker.clone();
-                let opened = match self.catalog.photo_path(*video) {
+                let opened = match self.catalog.photo_path(*file) {
                     Ok(path) if !is_video_file(&path) => {
                         video::open_picture(&path, move || waker())
                     }

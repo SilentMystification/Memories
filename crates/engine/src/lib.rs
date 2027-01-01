@@ -26,6 +26,7 @@ mod heic;
 mod history;
 mod lenses;
 mod lightroom;
+mod live;
 mod looking;
 mod memory;
 mod merged;
@@ -238,6 +239,8 @@ pub struct Preferences {
     pub people: bool,
     /// Reads the text in all photos, on this computer. Off until the user wants it.
     pub texts: bool,
+    /// A photo of a phone and its short video are shown as one photo.
+    pub live: bool,
     /// PDF files are among the photos, each as its first page.
     pub documents: bool,
     /// Looks at what all photos show, to search for it, on this computer. Off until the user
@@ -424,6 +427,7 @@ impl Default for Preferences {
             people: false,
             texts: false,
             documents: false,
+            live: true,
             looks: false,
             look_model: LOOK_MODELS[0].id.into(),
             face_model: FACE_MODELS[0].id.into(),

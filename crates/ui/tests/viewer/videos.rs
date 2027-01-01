@@ -319,3 +319,69 @@ fn a_moving_picture_plays_over_and_over() {
     assert_eq!(test.viewer.video().duration, 0);
     assert!(!test.there(VIDEO_PLAY));
 }
+
+#[test]
+fn a_live_photo_is_one_photo_that_can_play() {
+    /// From finder.rs.
+    const JOINED: u64 = 4398;
+    let Some(mut test) = Test::with_files_and_pixels() else {
+        return;
+    };
+    let made = |seed, [width, height]: [u16; 2], taken| {
+        jpeg(&JpegSpec {
+            width,
+            height,
+            seed,
+            exif: Some(Exif {
+                make: "Test",
+                model: "Phone",
+                taken,
+                orientation: 1,
+                gps: None,
+                shot: None,
+            }),
+            ..Default::default()
+        })
+    };
+    let photo = made(90, [900, 600], "2026:05:03 10:00:02");
+    std::fs::write(test.photos.join("IMG_7.jpg"), photo).unwrap();
+    // One belongs to it. The other has the same name, but is of another day.
+    let film = |taken| {
+        let pictures: Vec<_> = (0..3).map(|i| made(91 + i, [480, 320], taken)).collect();
+        memories_testkit::video::avi(&pictures, [480, 320], 300)
+    };
+    std::fs::write(test.photos.join("IMG_7.avi"), film("2026:05:03 10:00:01")).unwrap();
+    let other = test.photos.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("IMG_7.avi"), film("2026:05:04 10:00:01")).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    let count = |t: &Test, n| t.viewer.scene().base.len() == n && t.shared.progress().is_idle();
+    test.until("the photo and the other video", |t| count(t, 11));
+    test.quiet();
+    test.rest();
+    let scene = test.viewer.scene();
+    let live: Vec<usize> = (0..11).filter(|i| scene.is_live(*i)).collect();
+    let [live] = live[..] else {
+        panic!("{live:?}");
+    };
+    assert_eq!(scene.kinds(live), ["JPG"]);
+
+    test.watch(live);
+    test.until("its length", |t| t.viewer.video().duration == 900);
+    // It is a photo until the user wants more.
+    for _ in 0..40 {
+        test.frame();
+    }
+    assert!(!test.viewer.video().playing && test.viewer.video().position == 0);
+    test.input(Input::Key(Key::Space));
+    test.until("the end", |t| t.viewer.video().ended);
+    test.input(Input::Key(Key::Space));
+    test.until("it plays again", |t| !t.viewer.video().ended);
+
+    test.input(Input::Key(Key::Home));
+    test.tap_control(Mouse, SEARCH);
+    test.rest();
+    test.picture("live-toggle");
+    test.tap_control(Mouse, JOINED);
+    test.until("both", |t| count(t, 12));
+}

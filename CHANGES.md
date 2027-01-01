@@ -16,6 +16,7 @@ You can now see your photos in a calendar, by year, month, week or day. You can 
 - Animated GIF and WebP files play when you open them.
 - AVIF, JPEG XL, JPEG 2000 and Photoshop files are in the library too.
 - RAW files of Leica, GoPro, Kodak, Minolta, Sigma, Mamiya, Phase One and older Canon cameras are in the library.
+- A Live Photo and its short video are one photo now. Open it and push the space bar to play the video.
 - Check which photos have no copy on a second disk, and copy only those. Use the backup settings.
 - SVG files are in the library too.
 - PDF files can be among your photos, each as its first page. Switch this on in the settings.
