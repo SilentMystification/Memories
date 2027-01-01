@@ -96,8 +96,12 @@ const HANGS: Duration = Duration::from_secs(match option_env!("CI") {
     Some(_) => 300,
     None => 50,
 });
-/// With all work done, what a test waits for does not come any more.
-const AT_REST: Duration = Duration::from_secs(3);
+/// With all work done, what a test waits for does not come any more. Only a video still goes on,
+/// which plays by the clock: a slow computer sees few of its pictures, and needs longer.
+const AT_REST: Duration = Duration::from_secs(match option_env!("CI") {
+    Some(_) => 60,
+    None => 10,
+});
 
 thread_local! {
     /// When the test of this thread began its latest library. With one thread for all tests, it
