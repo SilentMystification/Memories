@@ -561,6 +561,17 @@ fn resolver<'a>(env: &mut Env<'a>, activity: &JObject) -> Result<JObject<'a>, jn
     .l()
 }
 
+fn clipboard<'a>(env: &mut Env<'a>, activity: &JObject) -> Result<JObject<'a>, jni::errors::Error> {
+    let service: JString = env.new_string("clipboard")?;
+    env.call_method(
+        activity,
+        jni_str!("getSystemService"),
+        jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+        &[JValue::Object(&service)],
+    )?
+    .l()
+}
+
 fn parse_address<'a>(env: &mut Env<'a>, address: &str) -> Result<JObject<'a>, jni::errors::Error> {
     let address: JString = env.new_string(address)?;
     env.call_static_method(
@@ -577,15 +588,7 @@ pub fn show_file(_: &std::path::Path) {}
 
 pub fn copy(text: String) -> Result<(), String> {
     let copied = with_activity(|env, activity| {
-        let service: JString = env.new_string("clipboard")?;
-        let clipboard = env
-            .call_method(
-                activity,
-                jni_str!("getSystemService"),
-                jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-                &[JValue::Object(&service)],
-            )?
-            .l()?;
+        let clipboard = clipboard(env, activity)?;
         let text: JString = env.new_string(&text)?;
         let clip = env
             .call_static_method(
@@ -611,15 +614,7 @@ pub fn copy(text: String) -> Result<(), String> {
 /// The text that was copied last, here or in another app.
 pub fn paste() -> Result<String, String> {
     let pasted = with_activity(|env, activity| {
-        let service: JString = env.new_string("clipboard")?;
-        let clipboard = env
-            .call_method(
-                activity,
-                jni_str!("getSystemService"),
-                jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-                &[JValue::Object(&service)],
-            )?
-            .l()?;
+        let clipboard = clipboard(env, activity)?;
         let clip = env
             .call_method(
                 &clipboard,

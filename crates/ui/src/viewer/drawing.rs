@@ -342,6 +342,100 @@ impl Viewer {
         t * t * (3.0 - 2.0 * t)
     }
 
+    /// The photos in the window. Found once for each frame, and only if something asks for them.
+    pub(super) fn in_view(&self) -> Arc<[usize]> {
+        let find = || visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        self.seen_now.get_or_init(|| find().into()).clone()
+    }
+
+    /// All that is drawn on and around the photos. Returns how many shapes are below them.
+    pub(super) fn draw_around_photos(&mut self, shared: &mut Shared) -> u32 {
+        self.draw_groups(shared);
+        self.draw_cells(shared);
+        self.draw_absent(shared);
+        let below = self.shapes.list.len() as u32;
+        self.draw_troubles(shared);
+        self.draw_copies(shared);
+        self.draw_written();
+        self.draw_marks(shared);
+        self.draw_kinds(shared);
+        self.draw_selection(shared);
+        self.draw_labels(shared);
+        self.draw_compass(shared);
+        below
+    }
+
+    /// What is in front of the photos hides all of them: a page, a slideshow, the map and so on.
+    /// In the order of [`Viewer::draw_controls`], which draws only the first.
+    pub(super) fn is_hidden(&self, shared: &Shared) -> bool {
+        fn page<P: Fades>(own: &Option<P>) -> Option<bool> {
+            own.as_ref().map(Fades::covers)
+        }
+        let first = page(&self.review)
+            .or_else(|| page(&self.resolving))
+            .or_else(|| page(&self.merges))
+            .or_else(|| page(&self.groups))
+            .or_else(|| page(&self.trips))
+            .or_else(|| page(&self.people))
+            .or_else(|| self.show.as_ref().map(Show::covers))
+            .or_else(|| self.sorter.as_ref().map(Sorter::covers))
+            .or_else(|| self.atlas.as_ref().map(Atlas::covers))
+            .or_else(|| self.editor.as_ref().map(Editor::covers));
+        shared.absence.is_none() && first == Some(true)
+    }
+
+    /// The photos of what is in front of the canvas, if that has photos of its own. Then nothing
+    /// of the canvas is drawn or loaded.
+    pub(super) fn plan_page(&self, shared: &mut Shared, now: f64) -> Option<Plan> {
+        if shared.absence.is_some() {
+            return None;
+        }
+        let max = shared.preferences.settings.max_thumb;
+        let (photos, asked) = (&mut shared.photos, &self.loading);
+        let faded = |mut plan: Plan, shown: f32| {
+            plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
+            plan
+        };
+        if let Some(own) = self.sorter.as_ref().filter(|own| own.covers()) {
+            let moves = shared.preferences.moves();
+            let places = own.places(&self.scene, self.inside(), self.scale, moves);
+            return Some(photos.plan_slides(&places, asked, max, now));
+        }
+        if let Some(show) = &self.show {
+            let mut places: Vec<(Place, f32)> = Vec::new();
+            for slide in show.slides() {
+                let place = self.place_of_slide(slide.photo);
+                places.extend(place.map(|place| (place, slide.opacity * show.shown())));
+            }
+            let coming = show.coming().and_then(|photo| self.place_of_slide(photo));
+            places.extend(coming.map(|place| (place, 0.0)));
+            return Some(photos.plan_slides(&places, asked, max, now));
+        }
+        if let Some(own) = self.atlas.as_ref().filter(|own| own.covers()) {
+            return Some(match own.trip() {
+                Some(_) => photos.plan_slides(&own.slides, asked, max, now),
+                None => faded(photos.plan_at(&own.places, max, now), own.arrived()),
+            });
+        }
+        if let Some(own) = self.trips.as_ref().filter(|own| own.covers()) {
+            return Some(photos.plan_slides(&own.places, asked, max, now));
+        }
+        if let Some(own) = self.people.as_ref().filter(|own| own.covers()) {
+            let places = own.places.iter().map(|place| (*place, own.pictures()));
+            let places: Vec<_> = places.collect();
+            return Some(photos.plan_slides(&places, asked, max, now));
+        }
+        let (places, shown) = if let Some(own) = self.merges.as_ref().filter(|own| own.covers()) {
+            (&own.places, own.pictures())
+        } else if let Some(own) = self.resolving.as_ref().filter(|own| own.covers()) {
+            (&own.places, own.pictures())
+        } else {
+            let own = self.review.as_ref().filter(|own| own.covers())?;
+            (&own.places, own.pictures())
+        };
+        Some(faded(photos.plan_at(places, max, now), shown))
+    }
+
     /// Soft discs behind each group.
     pub(super) fn draw_groups(&mut self, shared: &mut Shared) {
         if self.scene.layout.is_grid() {
@@ -388,8 +482,7 @@ impl Viewer {
             return;
         }
         let color = alpha(shared.theme().caution, 0.8);
-        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in in_view {
+        for &index in self.in_view().iter() {
             let open = self.focused == Some(index);
             match self.scene.troubles.get(&self.scene.photo_id(index)) {
                 None => continue,
@@ -443,13 +536,12 @@ impl Viewer {
         let away = self.camera.view.zoom as f32;
         let places = self.choosing.places();
         // With many chosen, it is quicker to ask which of those in the window are.
-        let near = match places.len() > 1000 {
+        let near: Vec<usize> = match places.len() > 1000 {
             false => places.to_vec(),
             true => {
-                let size = self.size;
-                let mut near = visible_photos(&self.scene, &self.motion, &self.camera, size, 0.0);
-                near.retain(|index| places.binary_search(index).is_ok());
-                near
+                let in_view = self.in_view();
+                let chosen = |index: &usize| places.binary_search(index).is_ok();
+                in_view.iter().copied().filter(chosen).collect()
             }
         };
         // Dots that would cover each other are drawn once, so that there are never more than
@@ -531,8 +623,7 @@ impl Viewer {
         if shown == 0.0 {
             return;
         }
-        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in in_view {
+        for &index in self.in_view().iter() {
             let copies = self.scene.copies[index];
             let photo = self.scene.photo_id(index);
             let burst = self.scene.bursts.get(&photo);
@@ -578,8 +669,7 @@ impl Viewer {
         if !marked || shown == 0.0 {
             return;
         }
-        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in in_view {
+        for &index in self.in_view().iter() {
             let mark = self.scene.marks.get(&self.scene.photo_id(index)).copied();
             let group = self.group_shown(index).cloned();
             if mark.is_none() && group.is_none() {
@@ -657,8 +747,7 @@ impl Viewer {
         if self.scene.search.is_empty() || self.scene.words.pages.is_empty() || zoom < 100.0 * s {
             return;
         }
-        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in in_view {
+        for &index in self.in_view().iter() {
             let photo = self.scene.photo_id(index);
             let scene = &self.scene;
             let known = self.written.entry(photo);
@@ -720,8 +809,7 @@ impl Viewer {
             return;
         }
         let (size, gap) = (11.0 * s, 3.0 * s);
-        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in in_view {
+        for &index in self.in_view().iter() {
             let at = self.photo_position(index);
             let photo = &self.scene.base[index];
             let swell = zoom * self.motion.swell(&self.scene, index) as f32;

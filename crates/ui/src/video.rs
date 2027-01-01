@@ -1,7 +1,7 @@
 //! What is particular about videos: how long they are, and playing the one that is open.
 
 use crate::icons::Icon;
-use crate::renderer::{video_texture, PhotoQuad, Renderer, Shrinker};
+use crate::renderer::{video_texture, write_texture, Bound, PhotoQuad, Renderer, Shrinker};
 use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
@@ -187,12 +187,6 @@ impl Boat {
     }
 }
 
-/// The latest picture on the GPU.
-struct Frame {
-    texture: wgpu::Texture,
-    images: Option<(u32, wgpu::BindGroup)>,
-}
-
 /// A video in a window. There is one that the user looks at, and others can still play.
 #[derive(Default)]
 pub struct Screen {
@@ -219,7 +213,7 @@ pub struct Screen {
     /// The player was told to play or to stop, and has not done so yet. For so many seconds,
     /// that counts more than what it says.
     told_to_play: Option<Told>,
-    frame: Option<Frame>,
+    frame: Option<Bound>,
     /// Textures of the decoder that were opened, by their number.
     opened: Vec<(u64, wgpu::Texture)>,
     /// Its longest side on the screen, as the player knows it.
@@ -508,7 +502,7 @@ impl Screen {
                 let (width, height) = (picture.width.max(1), picture.height.max(1));
                 let whole = picture.rgba.len() == width as usize * height as usize * 4;
                 if let Some(texture) = self.texture(gpu, [width, height]).filter(|_| whole) {
-                    write(gpu, &texture, &picture.rgba);
+                    write_texture(gpu, &texture, [0; 3], [width, height], &picture.rgba);
                     shrinker.run(gpu, &texture);
                 }
             }
@@ -537,13 +531,10 @@ impl Screen {
             return None;
         }
         let size = |t: &wgpu::Texture| [t.width(), t.height()];
-        if self.frame.as_ref().map(|frame| size(&frame.texture)) != Some([width, height]) {
-            self.frame = Some(Frame {
-                texture: video_texture(gpu, width, height),
-                images: None,
-            });
+        if self.frame.as_ref().map(|frame| size(frame)) != Some([width, height]) {
+            self.frame = Some(Bound::new(video_texture(gpu, width, height)));
         }
-        self.frame.as_ref().map(|frame| frame.texture.clone())
+        self.frame.as_ref().map(|frame| (**frame).clone())
     }
 
     /// Takes a picture that is on the card already, where it stays.
@@ -591,16 +582,12 @@ impl Screen {
     /// Call before [`Screen::images`], after the quads were uploaded.
     pub fn bind(&mut self, gpu: &Gpu, renderer: &Renderer) {
         if let Some(frame) = &mut self.frame {
-            let made = frame.images.as_ref().map(|(made, _)| *made);
-            if made != Some(renderer.generation) {
-                let group = renderer.image_group(gpu, &frame.texture, None);
-                frame.images = Some((renderer.generation, group));
-            }
+            frame.bind(gpu, renderer);
         }
     }
 
     pub fn images(&self) -> Option<&wgpu::BindGroup> {
-        Some(&self.frame.as_ref()?.images.as_ref()?.1)
+        self.frame.as_ref()?.group()
     }
 
     /// The controls, in the middle of the bottom of `area` and above `below`.
@@ -618,19 +605,13 @@ impl Screen {
         };
         let width = width.min(area.w - 2.0 * gap);
         let height = target + 2.0 * padding;
-        let mut rect = Rect::new(
+        let rect = Rect::new(
             area.x + (area.w - width) / 2.0,
             area.y + area.h - height,
             width,
             height,
-        );
-        // Each one moves it up at most once.
-        for _ in below {
-            let around = rect.inset(-4.0 * s);
-            if let Some(other) = below.iter().find(|other| other.overlaps(&around)) {
-                rect.y = other.y - 4.5 * s - rect.h;
-            }
-        }
+        )
+        .above(below, s);
         if width < 3.0 * target || rect.y < area.y || self.shown == 0.0 {
             return None;
         }
@@ -736,23 +717,6 @@ fn slide(ui: &mut Widgets, id: Id, rect: Rect, at: f32, step: f32) -> (Option<f3
     ui.shapes
         .circle(dot, radius, theme.accent, 0.0, theme.accent);
     (to, held.dragged)
-}
-
-pub(crate) fn write(gpu: &Gpu, texture: &wgpu::Texture, rgba: &[u8]) {
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(texture.width() * 4),
-            rows_per_image: None,
-        },
-        wgpu::Extent3d {
-            width: texture.width(),
-            height: texture.height(),
-            depth_or_array_layers: 1,
-        },
-    );
 }
 
 #[cfg(test)]

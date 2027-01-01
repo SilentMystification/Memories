@@ -421,6 +421,9 @@ What is known about photos is in memory in full, because everything on the scree
 - **Nothing is arranged again that cannot move.** A sum over everything that decides where photos go (`Sum` in `scene.rs`) tells whether the last arrangement still holds. Then the layout, and what the GPU has, are shared as well.
 - **No long frames.** A new scene with more than 400,000 photos, and the 8 px images, are copied to the GPU over several frames. The old scene stays until then. The engine frees the memory of old scenes.
 - **Buffers of the GPU have a limit,** often 128 MB, or 4.2 million photos. The base layer has several (`Pieces`).
+- **The GPU gets only what is new.** `Scene::changed` says which photos another star or color has changed since the scene before, and only these are sent. Of the letters, only the lines of the texture with new ones are. Thumbnails and originals are copied once for each frame, in `Photos::upload`, and not for each page or window.
+- **Mean colors far out** are made by the compute shader `average`, once for each `stride` and set of pictures. Frames only read them.
+- **What is expensive is made once.** `Bound` keeps a texture with its bind group, and `write_texture`, `render_pipeline` and `window_pipeline` in `renderer.rs` are for all that draw. All pages plan their photos in `Viewer::plan_page`.
 - **Little memory** (`memory.rs`): below about 1.5 GB free, undo keeps 8 MB instead of 64, a quarter of the thumbnails are made at a time and a quarter of the originals kept. Below 600 MB it is even less, and the user is told. macOS and iOS do not tell how much is free, so nothing happens there.
 
 Measured on 4 cloud cores with a GPU in software, the whole program:

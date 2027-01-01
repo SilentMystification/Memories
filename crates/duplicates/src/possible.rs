@@ -9,6 +9,7 @@
 
 use crate::{Fingerprint, BANDS, MAX_NEIGHBORS};
 use memories_codec::image::Image;
+use memories_core::unturned;
 
 /// A part of a picture, in shares of its width and height.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,21 +140,6 @@ impl Sums {
         let above = self.sums[at] * (1.0 - u) + self.sums[at + 1] * u;
         let below = self.sums[at + row] * (1.0 - u) + self.sums[at + row + 1] * u;
         above * (1.0 - v) + below * v
-    }
-}
-
-/// The place in a picture for a place in the picture as it is turned, as in EXIF, all in
-/// shares.
-fn unturned(orientation: u16, [x, y]: [f32; 2]) -> [f32; 2] {
-    match orientation {
-        2 => [1.0 - x, y],
-        3 => [1.0 - x, 1.0 - y],
-        4 => [x, 1.0 - y],
-        5 => [y, x],
-        6 => [y, 1.0 - x],
-        7 => [1.0 - y, 1.0 - x],
-        8 => [1.0 - y, x],
-        _ => [x, y],
     }
 }
 

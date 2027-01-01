@@ -11,7 +11,7 @@ On the branch `next`; how it works is in `architecture.md`, "Failures" and "A da
 On the branch `beta/0.6`; the reasons are in `memory.md`.
 - **Calendar** (year, month, week, day). Seen in pictures of a made-up library of 600 photos, 1280x800 and 720x500. **Not tried** with a real library, with fingers, or with 1M photos. The timeline is not there by itself in windows smaller than 700 x 480, such as a phone standing up, so there the calendar needs "Timeline" in the settings first.
 - **Shared frames** (`crates/ui/src/frame.rs`) for six pages, six cards and three side panels. Next, if wanted: one kind of list with rows, which groups, trips and merges each draw themselves.
-- **Terms**: `docs/terms.md`. The table at its end waits for the user.
+- **Terms**: `docs/terms.md`. The user has approved the table at its end.
 - `packaging/test.sh` stops the viewer tests after 60 s. They need 62 s in the cloud container with 4 cores, where they pass without that limit.
 
 ## Trips and the release 0.5.0, 2026-12-31

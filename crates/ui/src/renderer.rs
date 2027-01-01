@@ -162,6 +162,7 @@ struct Pipelines {
     ui: wgpu::RenderPipeline,
     land: wgpu::RenderPipeline,
     coasts: wgpu::RenderPipeline,
+    average: wgpu::ComputePipeline,
 }
 
 /// Shader sources, which development builds can replace while running.
@@ -215,6 +216,8 @@ pub struct Renderer {
     /// What a picture for 3D needs besides its images.
     pair_layout: wgpu::BindGroupLayout,
     map_layout: wgpu::BindGroupLayout,
+    means_layout: wgpu::BindGroupLayout,
+    averages_layout: wgpu::BindGroupLayout,
     centers: Growing,
     centers_group: wgpu::BindGroup,
     globals: wgpu::Buffer,
@@ -240,7 +243,35 @@ pub struct Pieces {
     pub count: u32,
     /// For each buffer, made for this generation of the images.
     groups: Option<(u32, Vec<wgpu::BindGroup>)>,
+    /// For each buffer, the mean colors of its photos.
+    means: Vec<Means>,
+    /// The stride and the pictures that these were made for.
+    averaged: Option<(u32, u64)>,
     label: &'static str,
+}
+
+/// Colors of photos that stand for others. See `average` in photos.wgsl.
+struct Means {
+    colors: Growing,
+    /// To read them.
+    group: wgpu::BindGroup,
+    numbers: wgpu::Buffer,
+}
+
+impl Means {
+    fn new(gpu: &Gpu, renderer: &Renderer) -> Self {
+        let colors = Growing::new(gpu, "mean colors");
+        Self {
+            group: single_group(gpu, "mean colors", &renderer.means_layout, &colors.buffer),
+            colors,
+            numbers: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("averages"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        }
+    }
 }
 
 impl Pieces {
@@ -255,6 +286,8 @@ impl Pieces {
             size: (most / PHOTO).min(1 << 22) as u32,
             count: 0,
             groups: None,
+            means: Vec::new(),
+            averaged: None,
             label,
         }
     }
@@ -264,8 +297,17 @@ impl Pieces {
         self.write_part(gpu, photos, 0..photos.len());
     }
 
-    /// Makes room for so many. All of them have to be written then.
-    pub fn reserve(&mut self, gpu: &Gpu, count: usize) {
+    /// The same if all before `from` are there already.
+    pub fn write_from(&mut self, gpu: &Gpu, photos: &[memories_engine::BasePhoto], from: usize) {
+        let lost = self.reserve(gpu, photos.len());
+        let from = if lost { 0 } else { from };
+        self.write_part(gpu, photos, from..photos.len());
+    }
+
+    /// Makes room for so many. Returns whether that needed other buffers, and all of them have to
+    /// be written.
+    pub fn reserve(&mut self, gpu: &Gpu, count: usize) -> bool {
+        let mut lost = false;
         self.count = count as u32;
         let size = self.size as usize;
         let needed = count.div_ceil(size).max(1);
@@ -278,8 +320,10 @@ impl Pieces {
             let here = (count - number * size).min(size);
             if buffer.reserve(gpu, here as u64 * PHOTO) {
                 self.groups = None;
+                lost = true;
             }
         }
+        lost
     }
 
     pub fn write_part(
@@ -288,6 +332,7 @@ impl Pieces {
         photos: &[memories_engine::BasePhoto],
         part: Range<usize>,
     ) {
+        self.averaged = None;
         let size = self.size as usize;
         let mut from = part.start;
         while from < part.end {
@@ -321,6 +366,65 @@ impl Pieces {
         }
     }
 
+    /// Call after [`Pieces::bind`] and before drawing with this stride. Works out the mean colors,
+    /// if they are needed and something has changed. `pictures` changes with the images.
+    pub fn average(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        (stride, fading): (u32, f32),
+        pictures: u64,
+    ) {
+        let count = self.buffers.len();
+        self.means.truncate(count);
+        self.means.resize_with(count, || Means::new(gpu, renderer));
+        let wanted = Some((stride, pictures));
+        if stride == 1 && fading == 0.0 || self.averaged == wanted {
+            return;
+        }
+        let Some((_, groups)) = &self.groups else {
+            return;
+        };
+        self.averaged = wanted;
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for (number, (means, images)) in self.means.iter_mut().zip(groups).enumerate() {
+            let here = in_piece(number as u32, self.size, stride);
+            let before = number as u32 * self.size;
+            let last = self.count.div_ceil(stride);
+            let drawn = here.end.min(last).saturating_sub(here.start);
+            if drawn == 0 {
+                continue;
+            }
+            if means.colors.reserve(gpu, drawn as u64 * 8) {
+                let (layout, colors) = (&renderer.means_layout, &means.colors.buffer);
+                means.group = single_group(gpu, "mean colors", layout, colors);
+            }
+            let numbers = [stride, before, here.start * stride - before, drawn];
+            gpu.queue
+                .write_buffer(&means.numbers, 0, bytes_of(&numbers));
+            let own = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("averages"),
+                layout: &renderer.averages_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: means.numbers.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: means.colors.buffer.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&renderer.pipelines.average);
+            pass.set_bind_group(0, &own, &[]);
+            pass.set_bind_group(1, images, &[]);
+            pass.dispatch_workgroups(drawn.div_ceil(128), 1, 1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+
     /// `ranges` count only every `stride`th photo.
     fn draw(&self, pass: &mut wgpu::RenderPass, ranges: &[Range<u32>], stride: u32) {
         let groups = self.groups.iter().flat_map(|(_, groups)| groups);
@@ -335,6 +439,9 @@ impl Pieces {
                 }
                 if !std::mem::replace(&mut bound, true) {
                     pass.set_bind_group(1, group, &[]);
+                    if let Some(means) = self.means.get(number as usize) {
+                        pass.set_bind_group(3, &means.group, &[]);
+                    }
                 }
                 // The shader finds out from the vertices which piece it is.
                 pass.draw(4 * number..4 * number + 4, range);
@@ -391,7 +498,8 @@ pub struct FrameData<'a> {
 impl Renderer {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Self {
         let device = &gpu.device;
-        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        // The small pictures are also averaged.
+        let both = wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE;
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: both,
@@ -456,8 +564,19 @@ impl Renderer {
                 buffer(1, storage),
             ],
         );
+        let means_layout = layout("mean colors", &[buffer(0, storage)]);
+        let averages_layout = layout(
+            "averages",
+            &[
+                buffer(0, wgpu::BufferBindingType::Uniform),
+                wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ..buffer(1, wgpu::BufferBindingType::Storage { read_only: false })
+                },
+            ],
+        );
         let centers = Growing::new(gpu, "centers");
-        let centers_group = centers_group(gpu, &centers_layout, &centers.buffer);
+        let centers_group = single_group(gpu, "centers", &centers_layout, &centers.buffer);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -514,6 +633,8 @@ impl Renderer {
                 &centers_layout,
                 &pair_layout,
                 &map_layout,
+                &means_layout,
+                &averages_layout,
             ],
         );
         Self {
@@ -525,6 +646,8 @@ impl Renderer {
             centers_layout,
             pair_layout,
             map_layout,
+            means_layout,
+            averages_layout,
             centers,
             centers_group,
             globals,
@@ -549,6 +672,8 @@ impl Renderer {
             &self.centers_layout,
             &self.pair_layout,
             &self.map_layout,
+            &self.means_layout,
+            &self.averages_layout,
         ];
         let pipelines = pipelines(gpu, self.format, shaders, layouts);
         match memories_gpu::block_on(scope.pop()) {
@@ -637,20 +762,14 @@ impl Renderer {
         })
     }
 
-    /// Letters and pictures, as far as they have changed.
-    pub fn upload_glyphs(&self, gpu: &Gpu, pages: [Option<&[u8]>; 2]) {
-        for (texture, pixels) in self.glyphs.iter().zip(pages) {
-            let Some(pixels) = pixels else { continue };
-            gpu.queue.write_texture(
-                texture.as_image_copy(),
-                pixels,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(pixels.len() as u32 / texture.height()),
-                    rows_per_image: None,
-                },
-                texture.size(),
-            );
+    /// The lines of letters and pictures that have changed.
+    pub fn upload_glyphs(&self, gpu: &Gpu, pages: [Option<(Range<u32>, &[u8])>; 2]) {
+        for (texture, lines) in self.glyphs.iter().zip(pages) {
+            let Some((lines, pixels)) = lines else {
+                continue;
+            };
+            let size = [texture.width(), lines.len() as u32];
+            write_texture(gpu, texture, [0, lines.start, 0], size, pixels);
         }
     }
 
@@ -666,7 +785,8 @@ impl Renderer {
             self.ui_group = ui_group(gpu, &self.ui_layout, &self.shapes.buffer, &self.glyphs);
         }
         if self.centers.write(gpu, bytes_of(frame.centers)) {
-            self.centers_group = centers_group(gpu, &self.centers_layout, &self.centers.buffer);
+            let (layout, centers) = (&self.centers_layout, &self.centers.buffer);
+            self.centers_group = single_group(gpu, "centers", layout, centers);
         }
         gpu.queue
             .write_buffer(&self.globals, 0, bytes_of(&[frame.globals]));
@@ -739,17 +859,19 @@ impl Renderer {
     }
 }
 
-fn centers_group(
+/// With only one buffer.
+fn single_group(
     gpu: &Gpu,
+    label: &str,
     layout: &wgpu::BindGroupLayout,
-    centers: &wgpu::Buffer,
+    buffer: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("centers"),
+        label: Some(label),
         layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
-            resource: centers.as_entire_binding(),
+            resource: buffer.as_entire_binding(),
         }],
     })
 }
@@ -784,11 +906,69 @@ fn ui_group(
     })
 }
 
+/// Draws without buffers of corners: the shaders know where all is. Without a layout, it is what
+/// the shaders use.
+pub(crate) fn render_pipeline(
+    gpu: &Gpu,
+    module: &wgpu::ShaderModule,
+    [vertex, fragment]: [&str; 2],
+    layout: Option<&wgpu::PipelineLayout>,
+    topology: wgpu::PrimitiveTopology,
+    (format, blend): (wgpu::TextureFormat, Option<wgpu::BlendState>),
+) -> wgpu::RenderPipeline {
+    gpu.device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(vertex),
+            layout,
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(vertex),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+}
+
+/// The same for one shader that fills the whole window.
+pub(crate) fn window_pipeline(
+    gpu: &Gpu,
+    label: &str,
+    source: &str,
+    look: (wgpu::TextureFormat, Option<wgpu::BlendState>),
+) -> wgpu::RenderPipeline {
+    let module = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+    let list = wgpu::PrimitiveTopology::TriangleList;
+    render_pipeline(gpu, &module, ["vertex", "fragment"], None, list, look)
+}
+
 fn pipelines(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
     shaders: &Shaders,
-    [globals, images, ui, centers, pair, map]: [&wgpu::BindGroupLayout; 6],
+    [globals, images, ui, centers, pair, map, means, averages]: [&wgpu::BindGroupLayout; 8],
 ) -> Pipelines {
     let module = |label, source: &str| {
         gpu.device
@@ -811,35 +991,16 @@ fn pipelines(
                 bind_group_layouts: &layouts,
                 immediate_size: 0,
             });
-        gpu.device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(vertex),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+        let entries = [vertex, fragment];
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        render_pipeline(
+            gpu,
+            module,
+            entries,
+            Some(&layout),
+            topology,
+            (format, blend),
+        )
     };
     let strip = wgpu::PrimitiveTopology::TriangleStrip;
     let list = wgpu::PrimitiveTopology::TriangleList;
@@ -848,12 +1009,29 @@ fn pipelines(
     let stereo = module("stereo", &format!("{}\n{}", shaders.photos, shaders.stereo));
     let shapes = module("ui", &shaders.ui);
     let world = module("map", &shaders.map);
+    let average = gpu
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("average"),
+            bind_group_layouts: &[Some(averages), Some(images)],
+            immediate_size: 0,
+        });
+    let average = gpu
+        .device
+        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("average"),
+            layout: Some(&average),
+            module: &photos,
+            entry_point: Some("average"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
     Pipelines {
         background: pipeline(&background, ["vertex", "fragment"], &[], list),
         base: pipeline(
             &photos,
             ["base_vertex", "base_fragment"],
-            &[images, centers],
+            &[images, centers, means],
             strip,
         ),
         glow: pipeline(
@@ -883,12 +1061,80 @@ fn pipelines(
         ui: pipeline(&shapes, ["vertex", "fragment"], &[ui], strip),
         land: pipeline(&world, ["land_vertex", "land_fragment"], &[map], list),
         coasts: pipeline(&world, ["line_vertex", "line_fragment"], &[map], strip),
+        average,
     }
 }
 
 const ORIGINAL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Its numbers as they are.
 const AS_STORED: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Writes a part of one layer. `bytes` are its lines without gaps.
+pub(crate) fn write_texture(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    [x, y, z]: [u32; 3],
+    [width, height]: [u32; 2],
+    bytes: &[u8],
+) {
+    // Compressed ones have lines of blocks.
+    let format = texture.format();
+    let block = format.block_copy_size(None).unwrap_or(4);
+    let row = width.div_ceil(format.block_dimensions().0) * block;
+    gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            origin: wgpu::Origin3d { x, y, z },
+            ..texture.as_image_copy()
+        },
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+/// A texture and what shaders need to read it, which is made once and not for every frame.
+pub struct Bound {
+    texture: wgpu::Texture,
+    /// With the [`Renderer::generation`] that it was made for.
+    group: Option<(u32, wgpu::BindGroup)>,
+}
+
+impl Bound {
+    pub fn new(texture: wgpu::Texture) -> Self {
+        Self {
+            texture,
+            group: None,
+        }
+    }
+
+    /// Call before [`Bound::group`], after the quads were uploaded.
+    pub fn bind(&mut self, gpu: &Gpu, renderer: &Renderer) {
+        let now = renderer.generation;
+        if self.group.as_ref().is_none_or(|(made, _)| *made != now) {
+            self.group = Some((now, renderer.image_group(gpu, &self.texture, None)));
+        }
+    }
+
+    pub fn group(&self) -> Option<&wgpu::BindGroup> {
+        self.group.as_ref().map(|(_, group)| group)
+    }
+}
+
+impl std::ops::Deref for Bound {
+    type Target = wgpu::Texture;
+
+    fn deref(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+}
 
 /// An empty texture for a decoded photo, with room for smaller versions of it. `layers` is how
 /// many pictures it has.

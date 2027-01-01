@@ -2,7 +2,9 @@
 //! which moves with a finger or the mouse.
 
 use crate::photos::ORIGINAL_BUDGET;
-use crate::renderer::{bytes_of, original_texture, PhotoQuad, Renderer, Shrinker};
+use crate::renderer::{
+    bytes_of, original_texture, write_texture, Bound, PhotoQuad, Renderer, Shrinker,
+};
 use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
@@ -301,19 +303,13 @@ impl Eyes {
         let (padding, target) = (PADDING * s, TARGET * s);
         let width = (WIDTH * s).min((area.w - 2.0 * padding) / 3.0);
         let size = [3.0 * width + 2.0 * padding, target + 2.0 * padding];
-        let mut rect = Rect::new(
+        let rect = Rect::new(
             area.x + (area.w - size[0]) / 2.0,
             area.y + area.h - size[1],
             size[0],
             size[1],
-        );
-        // Each one moves it up at most once.
-        for _ in below {
-            let gap = rect.inset(-4.0 * s);
-            if let Some(other) = below.iter().find(|other| other.overlaps(&gap)) {
-                rect.y = other.y - 4.5 * s - rect.h;
-            }
-        }
+        )
+        .above(below, s);
         if width < target || rect.y < area.y {
             return None;
         }
@@ -368,8 +364,7 @@ pub struct Pair {
     orientation: u32,
     /// How much further to the left the right eye sees what the picture is about.
     subject: f32,
-    eyes: wgpu::Texture,
-    images: Option<(u32, wgpu::BindGroup)>,
+    eyes: Bound,
     depths: wgpu::BindGroup,
     last_used: f64,
 }
@@ -468,7 +463,8 @@ impl Pairs {
                 let (eye, y) = (*rows / height, *rows % height);
                 let count = budget.min(height - y);
                 let pixels = &stereo.eyes[eye as usize].pixels[y as usize * row..];
-                write(gpu, texture, [0, y, eye], [width, count], pixels, row);
+                let pixels = &pixels[..count as usize * row];
+                write_texture(gpu, texture, [0, y, eye], [width, count], pixels);
                 *rows += count;
                 budget -= count;
             }
@@ -504,22 +500,14 @@ impl Pairs {
     /// Call before [`Pairs::groups`], after the quads were uploaded.
     pub fn bind(&mut self, gpu: &Gpu, renderer: &Renderer, file: PhotoId) {
         if let Some(State::Ready(pair)) = self.known.get_mut(&file) {
-            let generation = renderer.generation;
-            if pair
-                .images
-                .as_ref()
-                .is_none_or(|(made, _)| *made != generation)
-            {
-                let group = renderer.image_group(gpu, &pair.eyes, None);
-                pair.images = Some((generation, group));
-            }
+            pair.eyes.bind(gpu, renderer);
         }
     }
 
     /// Its images, and what is needed to draw it in 3D.
     pub fn groups(&self, file: PhotoId) -> Option<(&wgpu::BindGroup, &wgpu::BindGroup)> {
         match self.known.get(&file) {
-            Some(State::Ready(pair)) => Some((&pair.images.as_ref()?.1, &pair.depths)),
+            Some(State::Ready(pair)) => Some((pair.eyes.group()?, &pair.depths)),
             _ => None,
         }
     }
@@ -533,36 +521,6 @@ impl Pairs {
             _ => None,
         }
     }
-}
-
-/// Some rows of one layer.
-fn write(
-    gpu: &Gpu,
-    texture: &wgpu::Texture,
-    [x, y, z]: [u32; 3],
-    [width, height]: [u32; 2],
-    bytes: &[u8],
-    row: usize,
-) {
-    gpu.queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d { x, y, z },
-            aspect: wgpu::TextureAspect::All,
-        },
-        &bytes[..height as usize * row],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(row as u32),
-            rows_per_image: None,
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
 }
 
 fn finish(gpu: &Gpu, renderer: &Renderer, stereo: &Stereo, eyes: wgpu::Texture, now: f64) -> Pair {
@@ -589,14 +547,7 @@ fn finish(gpu: &Gpu, renderer: &Renderer, stereo: &Stereo, eyes: wgpu::Texture, 
         let share = map.iter().map(|d| half((d - low) / (high - low)));
         let bytes: Vec<u8> = share.flat_map(u16::to_le_bytes).collect();
         let size = [depth.width, depth.height];
-        write(
-            gpu,
-            &depths,
-            [0, 0, eye as u32],
-            size,
-            &bytes,
-            2 * depth.width as usize,
-        );
+        write_texture(gpu, &depths, [0, 0, eye as u32], size, &bytes);
     }
     let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("pair"),
@@ -622,8 +573,7 @@ fn finish(gpu: &Gpu, renderer: &Renderer, stereo: &Stereo, eyes: wgpu::Texture, 
         height: eyes.height(),
         orientation: stereo.orientation.into(),
         subject: depth.subject,
-        eyes,
-        images: None,
+        eyes: Bound::new(eyes),
         depths: renderer.pair_group(gpu, &uniform, &view),
         last_used: now,
     }

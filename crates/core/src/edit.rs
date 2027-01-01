@@ -517,6 +517,21 @@ impl Light {
     }
 }
 
+/// The place in a picture as it is stored, for a place in the picture as its EXIF orientation
+/// turns it, both in shares of the sides. The same as in photos.wgsl.
+pub fn unturned(orientation: u16, [x, y]: [f32; 2]) -> [f32; 2] {
+    match orientation {
+        2 => [1.0 - x, y],
+        3 => [1.0 - x, 1.0 - y],
+        4 => [x, 1.0 - y],
+        5 => [y, x],
+        6 => [y, 1.0 - x],
+        7 => [1.0 - y, 1.0 - x],
+        8 => [1.0 - y, x],
+        _ => [x, y],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

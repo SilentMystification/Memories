@@ -5,10 +5,11 @@ use crate::appear::Fade;
 use crate::frame::{fades, Fades, Page, Pictures, GAP, NARROWEST, OPENING, PADDING};
 use crate::overlay::bytes;
 use crate::photos::Place;
-use crate::renderer::{original_texture, PhotoQuad, Renderer, Shrinker, BARE};
+use crate::renderer::{
+    original_texture, write_texture, Bound, PhotoQuad, Renderer, Shrinker, BARE,
+};
 use crate::review::date;
 use crate::theme::alpha;
-use crate::video::write;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{Compared, PhotoId, Scene, NO_DATE};
@@ -42,12 +43,6 @@ struct Question {
     answer: Option<bool>,
 }
 
-/// The negative on the GPU.
-struct Negative {
-    texture: wgpu::Texture,
-    images: Option<(u32, wgpu::BindGroup)>,
-}
-
 pub struct Resolving {
     /// Those that the user has not decided about yet, the most likely ones first.
     questions: Vec<Question>,
@@ -56,7 +51,7 @@ pub struct Resolving {
     /// Of the pair that is shown, once it is there.
     compared: Option<Arc<Compared>>,
     asked: Option<[PhotoId; 2]>,
-    negative: Option<Negative>,
+    negative: Option<Bound>,
     /// Where the negative belongs, as of the last frame.
     place: Rect,
     /// Where the photos belong.
@@ -130,12 +125,10 @@ impl Resolving {
         self.compared = Some(compared.clone());
         self.negative = compared.negative.as_ref().map(|image| {
             let texture = original_texture(gpu, image.width, image.height, 1);
-            write(gpu, &texture, &image.pixels);
+            let size = [image.width, image.height];
+            write_texture(gpu, &texture, [0; 3], size, &image.pixels);
             shrinker.run(gpu, &texture);
-            Negative {
-                texture,
-                images: None,
-            }
+            Bound::new(texture)
         });
     }
 
@@ -164,7 +157,7 @@ impl Resolving {
 
     /// The negative, in its place.
     pub fn quad(&self) -> Option<PhotoQuad> {
-        let texture = &self.negative.as_ref()?.texture;
+        let texture = self.negative.as_ref()?;
         let (w, h) = (texture.width() as f32, texture.height() as f32);
         let scale = (self.place.w / w).min(self.place.h / h);
         Some(PhotoQuad {
@@ -181,16 +174,12 @@ impl Resolving {
     /// Call before [`Resolving::images`], after the quads were uploaded.
     pub fn bind(&mut self, gpu: &Gpu, renderer: &Renderer) {
         if let Some(negative) = &mut self.negative {
-            let made = negative.images.as_ref().map(|(made, _)| *made);
-            if made != Some(renderer.generation) {
-                let group = renderer.image_group(gpu, &negative.texture, None);
-                negative.images = Some((renderer.generation, group));
-            }
+            negative.bind(gpu, renderer);
         }
     }
 
     pub fn images(&self) -> Option<&wgpu::BindGroup> {
-        Some(&self.negative.as_ref()?.images.as_ref()?.1)
+        self.negative.as_ref()?.group()
     }
 
     pub fn draw(

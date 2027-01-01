@@ -3,7 +3,7 @@
 
 use crate::appear::Fade;
 use crate::counted::counted;
-use crate::frame::{fades, Fades, Page, Pictures, GAP, NARROWEST, OPENING, PADDING};
+use crate::frame::{fades, pager, Fades, Page, Pictures, GAP, NARROWEST, OPENING, PADDING};
 use crate::icons::Icon;
 use crate::photos::Place;
 use crate::theme::alpha;
@@ -675,7 +675,7 @@ impl PeopleView {
         let (title, note) = self.title(scene);
         page.title(ui, &title, &note);
         let s = ui.scale;
-        let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
+        let (gap, target) = (GAP * s, TARGET * s);
         let (left, right, mut y) = (page.left, page.right, page.y);
         if let Some(tabs) = self.tabs() {
             let width = ((right - left - gap) / 2.0).min(WIDEST * s);
@@ -702,24 +702,9 @@ impl PeopleView {
 
         // From below.
         let buttons = self.buttons(scene);
-        let columns = if inside.w < 700.0 * s { 2 } else { 4 };
-        let columns = columns.min(buttons.len()).max(1);
-        let width = ((right - left + gap) / columns as f32 - gap).min(WIDEST * s);
-        let rows = buttons.len().div_ceil(columns) as f32;
-        let end = inside.y + inside.h - padding;
-        let start = end - rows * (target + gap) + gap;
-        for (i, (id, label, main, what)) in buttons.iter().enumerate() {
-            let rect = Rect::new(
-                left + (i % columns) as f32 * (width + gap),
-                start + (i / columns) as f32 * (target + gap),
-                width,
-                target,
-            );
-            if ui.button(*id, rect, None, label, *main) {
-                act = Some(*what);
-            }
-        }
-        let area = Rect::new(left, y, right - left, start - y - gap);
+        let (pressed, low) = page.buttons(ui, inside, &buttons);
+        act = pressed.or(act);
+        let area = Rect::new(left, y, right - left, low - y);
         act = match self.who.is_none() && self.named.is_empty() && self.unnamed.is_empty() {
             true => self.draw_beginning(ui, area),
             false => self.draw_tiles(ui, scene, area),
@@ -855,13 +840,9 @@ impl PeopleView {
         let y = area.y + area.h - target;
         let mut end = area.x + area.w;
         if count > self.fitting {
-            for (id, icon, next) in [(PAGE_NEXT, Icon::Down, true), (PAGE_BACK, Icon::Up, false)] {
-                end -= target;
-                if ui.icon_button(id, Rect::new(end, y, target, target), icon) {
-                    act = Some(Act::Page(next));
-                }
-                end -= gap;
-            }
+            let (turn, before) = pager(ui, [PAGE_BACK, PAGE_NEXT], [end, y]);
+            act = turn.map(Act::Page).or(act);
+            end = before;
         }
         let hint = match (self.who, self.second) {
             _ if self.by_year => "Press a year to see its photos",

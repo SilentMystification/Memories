@@ -410,8 +410,8 @@ struct Page {
     /// Next free position, and the height of the current row.
     pen: [u32; 2],
     row: u32,
-    /// It changed and must be uploaded.
-    changed: bool,
+    /// Lines that changed and must be uploaded.
+    changed: Range<u32>,
 }
 
 impl Page {
@@ -422,13 +422,13 @@ impl Page {
             pixels: Vec::new(),
             pen: [1; 2],
             row: 0,
-            changed: false,
+            changed: 0..0,
         }
     }
 
     fn clear(&mut self) {
         self.pixels = vec![0; (self.side * self.side * self.bytes) as usize];
-        (self.pen, self.row, self.changed) = ([1; 2], 0, true);
+        (self.pen, self.row, self.changed) = ([1; 2], 0, 0..self.side);
     }
 
     /// Copies a glyph and returns where it is, or `None` if there is no room.
@@ -450,7 +450,10 @@ impl Page {
         }
         self.pen[0] += w + 1;
         self.row = self.row.max(h);
-        self.changed = true;
+        self.changed = match self.changed.is_empty() {
+            true => y..y + h,
+            false => self.changed.start.min(y)..self.changed.end.max(y + h),
+        };
         Some([x, y, w, h].map(|v| v as f32))
     }
 }
@@ -603,10 +606,15 @@ impl Text {
         }
     }
 
-    /// The textures that changed since the last call: letters, and pictures in color.
-    pub fn take_changes(&mut self) -> [Option<&[u8]>; 2] {
-        [&mut self.letters, &mut self.pictures]
-            .map(|page| std::mem::take(&mut page.changed).then_some(&page.pixels[..]))
+    /// The lines of the textures that changed since the last call, with their pixels: letters, and
+    /// pictures in color.
+    pub fn take_changes(&mut self) -> [Option<(Range<u32>, &[u8])>; 2] {
+        [&mut self.letters, &mut self.pictures].map(|page| {
+            let lines = std::mem::take(&mut page.changed);
+            let line = (page.side * page.bytes) as usize;
+            let pixels = lines.start as usize * line..lines.end as usize * line;
+            (!lines.is_empty()).then(|| (lines, &page.pixels[pixels]))
+        })
     }
 
     fn miss(&mut self, c: char, picture: bool) {
@@ -1183,6 +1191,24 @@ mod tests {
     }
 
     /// Names of files can be anything.
+    /// Every new letter would otherwise send the whole texture again.
+    #[test]
+    fn only_lines_with_new_letters_are_sent() {
+        let mut text = text(&[]);
+        // At first all of it.
+        text.take_changes();
+        let (mut shapes, white) = (Shapes::default(), [1.0; 4]);
+        let mut write = |text: &mut Text, word: &str| {
+            text.draw(&mut shapes, word, 0.0, 20.0, 14.0, white);
+            let [letters, _] = text.take_changes();
+            letters.map(|(lines, pixels)| (lines.len(), pixels.iter().any(|p| *p > 0)))
+        };
+        // The star is drawn by this program, so no font is needed.
+        let (lines, drawn) = write(&mut text, "★").unwrap();
+        assert!(lines < 40 && drawn, "{lines}");
+        assert_eq!(write(&mut text, "★"), None);
+    }
+
     #[test]
     fn strange_text_does_no_harm() {
         let mut text = text(&["कि", "ไทย", "မြန်မာ"]);

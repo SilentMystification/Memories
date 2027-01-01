@@ -134,4 +134,27 @@ impl Rect {
             (self.h - 2.0 * by).max(0.0),
         )
     }
+
+    /// The part of it that is inside of the view.
+    pub fn within(&self, view: Option<Self>) -> Self {
+        let Some(view) = view else {
+            return *self;
+        };
+        let (x, y) = (self.x.max(view.x), self.y.max(view.y));
+        let right = (self.x + self.w).min(view.x + view.w);
+        let low = (self.y + self.h).min(view.y + view.h);
+        Self::new(x, y, (right - x).max(0.0), (low - y).max(0.0))
+    }
+
+    /// Moved up until it is above all of these that are in its way.
+    pub fn above(mut self, others: &[Self], scale: f32) -> Self {
+        // Each one moves it up at most once.
+        for _ in others {
+            let around = self.inset(-4.0 * scale);
+            if let Some(other) = others.iter().find(|other| other.overlaps(&around)) {
+                self.y = other.y - 4.5 * scale - self.h;
+            }
+        }
+        self
+    }
 }

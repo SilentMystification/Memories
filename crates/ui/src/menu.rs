@@ -373,6 +373,11 @@ impl Menu {
         add(RESCAN, "Refresh library", Choice::Rescan);
         add(DUPLICATES, "Find duplicates", Choice::FindDuplicates);
         add(CLEAN_UP, "Clean up…", Choice::CleanUp);
+        Self::fixed(at, entries)
+    }
+
+    /// One that stays the same when the library changes.
+    fn fixed(at: Point, entries: Vec<Entry>) -> Self {
         Self {
             at,
             area: Rect::default(),
@@ -408,19 +413,7 @@ impl Menu {
             let id = FILES + 1 + i as u64;
             entries.push(Entry::Button(id, label, Choice::CopyFile(Some(i))));
         }
-        Self {
-            at,
-            area: Rect::default(),
-            photo: None,
-            group: None,
-            many: 0,
-            entries,
-            page: 0,
-            offers: [false; 3],
-            last: Vec::new(),
-            fixed: true,
-            fade: Fade::new(OPENING),
-        }
+        Self::fixed(at, entries)
     }
 
     /// The library has changed, and the photo and group have new indices.

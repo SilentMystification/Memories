@@ -1,11 +1,8 @@
 //! AVIF: pictures as in AV1 videos, in the same boxes as HEIC.
 
 use crate::image::{message, Error, Image, MAX_PIXELS};
-use memories_core::boxes::{boxes, find, kinds, parts, places, properties, references};
-use memories_core::boxes::{Grid, Reader};
+use memories_core::boxes::{boxes, parts, properties, references, Grid, Meta, Reader};
 use re_rav1d::dav1d::{Decoder, PixelLayout, PlanarImageComponent, Settings};
-use std::collections::HashMap;
-use std::ops::Range;
 
 /// The start of a file is enough.
 pub(crate) fn is_avif(head: &[u8]) -> bool {
@@ -43,46 +40,24 @@ struct About<'a> {
 
 struct File<'a> {
     file: &'a [u8],
-    ipco: &'a [u8],
-    ipma: &'a [u8],
-    iref: Option<&'a [u8]>,
-    kinds: HashMap<u32, [u8; 4]>,
-    places: HashMap<u32, Vec<Range<usize>>>,
-    primary: u32,
+    meta: Meta<'a>,
 }
 
 impl<'a> File<'a> {
     fn open(file: &'a [u8]) -> Option<Self> {
-        let meta = find(file, b"meta")?;
-        // Its own numbers come before what is in it.
-        let meta = meta.start + 4..meta.end;
-        let inside = file.get(meta.clone())?;
-        let part = |kind| find(inside, kind).map(|at| &inside[at]);
-        let idat =
-            find(inside, b"idat").map_or(0..0, |at| at.start + meta.start..at.end + meta.start);
-        let mut pitm = Reader::new(part(b"pitm")?);
-        let primary = match pitm.number(4)? >> 24 {
-            0 => pitm.short()?,
-            _ => pitm.long()?,
-        };
-        let iprp = part(b"iprp")?;
-        Some(Self {
-            file,
-            ipco: &iprp[find(iprp, b"ipco")?],
-            ipma: &iprp[find(iprp, b"ipma")?],
-            iref: part(b"iref"),
-            kinds: kinds(part(b"iinf")?)?,
-            places: places(part(b"iloc")?, &idat, file.len())?,
-            primary,
-        })
+        let meta = Meta::read(file)?;
+        Some(Self { file, meta })
     }
 
     fn about(&self, item: u32) -> Option<About<'a>> {
-        let all: Vec<_> = boxes(self.ipco).collect();
+        let all: Vec<_> = boxes(self.meta.ipco).collect();
         let mut out = About::default();
-        for number in properties(self.ipma, item)?.into_iter().filter(|n| *n > 0) {
+        for number in properties(self.meta.ipma, item)?
+            .into_iter()
+            .filter(|n| *n > 0)
+        {
             let (kind, at) = all.get(number - 1)?;
-            let content = &self.ipco[at.clone()];
+            let content = &self.meta.ipco[at.clone()];
             let mut data = Reader::new(content);
             match kind {
                 b"ispe" => {
@@ -109,7 +84,7 @@ impl<'a> File<'a> {
     }
 
     fn data(&self, item: u32) -> Option<Vec<u8>> {
-        let places = self.places.get(&item)?;
+        let places = self.meta.places.get(&item)?;
         Some(
             places
                 .iter()
@@ -124,12 +99,12 @@ impl<'a> File<'a> {
         let damaged = || message("damaged file");
         let about = self.about(item).ok_or_else(damaged)?;
         let data = self.data(item).ok_or_else(damaged)?;
-        match self.kinds.get(&item) {
+        match self.meta.kinds.get(&item) {
             Some(b"av01") => decode_av1(data, about.numbers),
             Some(b"grid") => {
                 let grid = Grid::read(&data).ok_or_else(damaged)?;
                 let [width, height] = grid.size;
-                let tiles = self.iref.and_then(|iref| parts(iref, item));
+                let tiles = self.meta.iref.and_then(|iref| parts(iref, item));
                 let tiles = tiles.ok_or_else(damaged)?;
                 let many = width as u64 * height as u64 > MAX_PIXELS;
                 if many || tiles.len() != (grid.columns * grid.rows) as usize {
@@ -137,7 +112,7 @@ impl<'a> File<'a> {
                 }
                 let mut rgb = vec![0; width as usize * height as usize * 3];
                 for (i, tile) in tiles.into_iter().enumerate() {
-                    if self.kinds.get(&tile) != Some(b"av01") {
+                    if self.meta.kinds.get(&tile) != Some(b"av01") {
                         return Err(damaged());
                     }
                     let own = self.about(tile).ok_or_else(damaged)?;
@@ -163,8 +138,9 @@ impl<'a> File<'a> {
 
     /// How opaque each pixel is, in all three colors.
     fn opacity(&self) -> Option<Image> {
-        let all = references(self.iref?)?.into_iter();
-        let mut about = all.filter(|(kind, _, to)| kind == b"auxl" && to.contains(&self.primary));
+        let all = references(self.meta.iref?)?.into_iter();
+        let mut about =
+            all.filter(|(kind, _, to)| kind == b"auxl" && to.contains(&self.meta.primary));
         let (_, item, _) =
             about.find(|(_, item, _)| self.about(*item).is_some_and(|about| about.is_opacity))?;
         self.decode(item).ok()
@@ -174,7 +150,7 @@ impl<'a> File<'a> {
 /// As shown.
 pub(super) fn size(file: &[u8]) -> Option<(u32, u32)> {
     let file = File::open(file)?;
-    let about = file.about(file.primary)?;
+    let about = file.about(file.meta.primary)?;
     let [width, height] = about
         .size
         .filter(|size| size.iter().all(|side| *side > 0))?;
@@ -187,7 +163,7 @@ pub(super) fn size(file: &[u8]) -> Option<(u32, u32)> {
 
 pub(super) fn icc(file: &[u8]) -> Option<Vec<u8>> {
     let file = File::open(file)?;
-    Some(file.about(file.primary)?.icc?.to_vec())
+    Some(file.about(file.meta.primary)?.icc?.to_vec())
 }
 
 /// Numbers for the primary colors and the curve, if there is no profile.
@@ -196,21 +172,21 @@ pub(crate) fn wide(file: &[u8]) -> Option<[u16; 2]> {
         return None;
     }
     let file = File::open(file)?;
-    let about = file.about(file.primary)?;
+    let about = file.about(file.meta.primary)?;
     let ([primaries, curve, _], _) = about.numbers.filter(|_| about.icc.is_none())?;
     Some([primaries, curve])
 }
 
 pub(super) fn decode(file: &[u8]) -> Result<Image, Error> {
     let file = File::open(file).ok_or_else(|| message("damaged file"))?;
-    let mut image = file.decode(file.primary)?;
+    let mut image = file.decode(file.meta.primary)?;
     if let Some(opacity) = file.opacity().filter(|o| o.rgb.len() == image.rgb.len()) {
         for (color, opacity) in image.rgb.iter_mut().zip(opacity.rgb) {
             let opacity = opacity as u32;
             *color = ((*color as u32 * opacity + 255 * (255 - opacity) + 127) / 255) as u8;
         }
     }
-    let about = file.about(file.primary).unwrap_or_default();
+    let about = file.about(file.meta.primary).unwrap_or_default();
     Ok(about.turns.into_iter().fold(image, turned))
 }
 

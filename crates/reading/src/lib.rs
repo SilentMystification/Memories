@@ -6,7 +6,7 @@ pub mod lines;
 mod paddle;
 pub mod sample;
 
-pub use memories_nets::Cards;
+pub use memories_nets::{Cards, Error};
 pub use paddle::{Paddle, Parts};
 
 use std::fmt;
@@ -65,17 +65,6 @@ pub struct Line {
     /// From 0 to 1, how sure the model is.
     pub sure: f32,
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(pub String);
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}
 
 pub(crate) fn failed(what: &str, error: impl fmt::Display) -> Error {
     Error(format!("{what}: {error}"))

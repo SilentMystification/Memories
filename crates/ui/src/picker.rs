@@ -533,18 +533,23 @@ fn suggest_keywords(known: &Fields, text: &str, target: &Target) -> Vec<Suggesti
     found.sort_by_key(|(order, _)| *order);
     let mut out: Vec<Suggestion> = found.into_iter().map(|(_, s)| s).collect();
     if !exists && !typed.is_empty() {
-        out.push(Suggestion {
-            label: String::new(),
-            field: fields::KEYWORD.into(),
-            value: text.trim().to_owned(),
-            new: true,
-            given: None,
-            note: String::new(),
-            answer: None,
-            divided: false,
-        });
+        out.push(new_value(fields::KEYWORD, text.trim()));
     }
     out
+}
+
+/// To make what was typed.
+fn new_value(field: &str, value: &str) -> Suggestion {
+    Suggestion {
+        label: String::new(),
+        field: field.into(),
+        value: value.to_owned(),
+        new: true,
+        given: None,
+        note: String::new(),
+        answer: None,
+        divided: false,
+    }
 }
 
 /// What can be done with the time that was typed.
@@ -816,16 +821,7 @@ fn suggest_in(known: &Fields, photos: &InPhotos, category: &str, text: &str) -> 
     found.sort_by_key(|(order, _)| *order);
     let mut out: Vec<Suggestion> = found.into_iter().map(|(_, s)| s).collect();
     if !exists && !typed.is_empty() {
-        out.push(Suggestion {
-            label: String::new(),
-            field: category.into(),
-            value: typed.to_owned(),
-            new: true,
-            given: None,
-            note: String::new(),
-            answer: None,
-            divided: false,
-        });
+        out.push(new_value(category, typed));
     }
     out
 }
@@ -994,17 +990,6 @@ fn seed() -> u64 {
     since.map_or(0, |s| {
         (s.as_nanos() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 16
     })
-}
-
-/// What of an area can be seen.
-fn within(rect: Rect, view: Option<Rect>) -> Rect {
-    let Some(view) = view else {
-        return rect;
-    };
-    let (x, y) = (rect.x.max(view.x), rect.y.max(view.y));
-    let right = (rect.x + rect.w).min(view.x + view.w);
-    let low = (rect.y + rect.h).min(view.y + view.h);
-    Rect::new(x, y, (right - x).max(0.0), (low - y).max(0.0))
 }
 
 /// A line across with a small word in its middle.
@@ -1755,7 +1740,7 @@ impl Picker {
             // With what a row grows when it is hovered.
             let edge = 4.0 * s;
             let around = Rect::new(left - edge, y - gap / 2.0, inner + 2.0 * edge, window);
-            ui.clip(Some(within(around, view)));
+            ui.clip(Some(around.within(view)));
         }
         let mut answer = None;
         for (at, end) in ends.iter().enumerate() {

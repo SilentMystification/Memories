@@ -1,7 +1,7 @@
 //! Pictures on the GPU that were made before the user changed a photo. They are shown as the
 //! photo is now, until new ones arrive: turned, flipped and cut, but with their old colors.
 
-use memories_engine::{Columns, Edit, PhotoId};
+use memories_engine::{unturned, Columns, Edit, PhotoId};
 use std::collections::HashMap;
 
 /// Edits of one photo that pictures may still show.
@@ -97,7 +97,7 @@ pub fn seen(new: &Edit, old: &Edit, orientation: u32) -> Seen {
             (from[4] * x - from[1] * y) / whole,
             (from[0] * y - from[3] * x) / whole,
         ];
-        stored(at, orientation)
+        unturned(orientation as u16, at)
     };
     let (zero, right) = (place(0.0, 0.0), place(1.0, 0.0));
     let all = place(1.0, 1.0);
@@ -116,20 +116,6 @@ pub fn seen(new: &Edit, old: &Edit, orientation: u32) -> Seen {
     let side = |c: usize| [zero[c].min(all[c]), zero[c].max(all[c])];
     let ([left, right], [top, bottom]) = (side(0), side(1));
     (turn, [left, top, right, bottom])
-}
-
-/// The same as in photos.wgsl.
-fn stored([x, y]: [f32; 2], turn: u32) -> [f32; 2] {
-    match turn {
-        2 => [1.0 - x, y],
-        3 => [1.0 - x, 1.0 - y],
-        4 => [x, 1.0 - y],
-        5 => [y, x],
-        6 => [y, 1.0 - x],
-        7 => [1.0 - y, 1.0 - x],
-        8 => [1.0 - y, x],
-        _ => [x, y],
-    }
 }
 
 #[cfg(test)]
@@ -157,7 +143,7 @@ mod tests {
                     let (turn, [l, t, r, b]) = seen(new, old, orientation);
                     for (u, v) in [(0.2, 0.3), (0.9, 0.1), (0.5, 1.0)] {
                         // As the shader does it.
-                        let [x, y] = stored([u, v], turn);
+                        let [x, y] = unturned(turn as u16, [u, v]);
                         let drawn = [l + x * (r - l), t + y * (b - t)];
                         // The same place of the photo, by way of the old picture.
                         let at = |edit: &Edit, u: f32, v: f32| {
@@ -169,7 +155,7 @@ mod tests {
                             8 => 6,
                             other => other,
                         };
-                        let [x, y] = stored(drawn, back);
+                        let [x, y] = unturned(back as u16, drawn);
                         let (a, b) = (at(new, u, v), at(old, x, y));
                         let far = (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
                         assert!(far < 1e-3, "{new:?} {old:?} {orientation} {a:?} {b:?}");

@@ -58,6 +58,45 @@ pub fn find(data: &[u8], kind: &[u8; 4]) -> Option<Range<usize>> {
     boxes(data).find(|(own, _)| own == kind).map(|(_, at)| at)
 }
 
+/// What a HEIC or AVIF file says about the pictures in it.
+pub struct Meta<'a> {
+    /// Properties, and which of them each picture has. See [`properties`].
+    pub ipco: &'a [u8],
+    pub ipma: &'a [u8],
+    /// See [`references`].
+    pub iref: Option<&'a [u8]>,
+    pub kinds: HashMap<u32, [u8; 4]>,
+    pub places: HashMap<u32, Vec<Range<usize>>>,
+    /// The picture to show.
+    pub primary: u32,
+}
+
+impl<'a> Meta<'a> {
+    pub fn read(file: &'a [u8]) -> Option<Self> {
+        let meta = find(file, b"meta")?;
+        // Its own numbers come before what is in it.
+        let meta = meta.start + 4..meta.end;
+        let inside = file.get(meta.clone())?;
+        let part = |kind| find(inside, kind).map(|at| &inside[at]);
+        let idat =
+            find(inside, b"idat").map_or(0..0, |at| at.start + meta.start..at.end + meta.start);
+        let mut pitm = Reader::new(part(b"pitm")?);
+        let primary = match pitm.number(4)? >> 24 {
+            0 => pitm.short()?,
+            _ => pitm.long()?,
+        };
+        let iprp = part(b"iprp")?;
+        Some(Self {
+            ipco: &iprp[find(iprp, b"ipco")?],
+            ipma: &iprp[find(iprp, b"ipma")?],
+            iref: part(b"iref"),
+            kinds: kinds(part(b"iinf")?)?,
+            places: places(part(b"iloc")?, &idat, file.len())?,
+            primary,
+        })
+    }
+}
+
 /// Where the parts of an item are in the file.
 pub fn places(
     iloc: &[u8],

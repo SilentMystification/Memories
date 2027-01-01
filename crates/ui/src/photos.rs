@@ -6,18 +6,20 @@ use crate::motion::{Motion, FARTHEST};
 use crate::originals::{self, Candidate};
 use crate::overlay::Originals;
 use crate::renderer::{
-    mark_of, original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker, BARE,
+    mark_of, original_texture, write_texture, Bound, Draw, PhotoQuad, Pieces, Renderer, Shrinker,
+    BARE,
 };
 use crate::versions::Versions;
 use crate::{Point, Rect};
 use memories_codec::bc1;
 use memories_engine::{
-    Original, PhotoId, Scene, Shortage, Source, Thumb, ThumbSize, TinyLines, Want, TINY_LINE,
-    TINY_LINE_BYTES,
+    Changed, Original, PhotoId, Scene, Shortage, Source, Thumb, ThumbSize, TinyLines, Want,
+    TINY_LINE, TINY_LINE_BYTES,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::debug;
 use memories_profile::scope;
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -107,14 +109,12 @@ impl Format {
         bc1: &[u8],
     ) {
         let (blocks_x, blocks_y) = (width.div_ceil(4), height.div_ceil(4));
-        let (size, row, unpacked);
+        let (size, unpacked);
         let data = if self.compressed {
             size = [blocks_x * 4, blocks_y * 4];
-            row = blocks_x * 8;
             bc1
         } else {
             size = [width, height];
-            row = width * 4;
             let image = bc1::decode(bc1, width, height);
             let pixels = image.rgb.as_chunks::<3>().0.iter();
             unpacked = pixels
@@ -122,25 +122,7 @@ impl Format {
                 .collect::<Vec<u8>>();
             &unpacked
         };
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: layer },
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row),
-                rows_per_image: None,
-            },
-            wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
-            },
-        );
+        write_texture(gpu, texture, [x, y, layer], size, data);
     }
 }
 
@@ -205,8 +187,7 @@ type Numbered<K, V> = HashMap<K, V, BuildHasherDefault<NumberHasher>>;
 struct Tier {
     px: u32,
     side: u32,
-    texture: wgpu::Texture,
-    group: Option<(u32, wgpu::BindGroup)>,
+    texture: Bound,
     slots: Numbered<PhotoId, Slot>,
     free: Vec<u32>,
 }
@@ -219,8 +200,7 @@ impl Tier {
         Self {
             px: size.px(),
             side,
-            texture: atlas(gpu, "thumbnails", format, [side; 2], LAYERS),
-            group: None,
+            texture: Bound::new(atlas(gpu, "thumbnails", format, [side; 2], LAYERS)),
             slots: Numbered::default(),
             free: (0..per_line * per_line * LAYERS).rev().collect(),
         }
@@ -299,10 +279,9 @@ impl Texels {
 }
 
 struct Texture {
-    texture: wgpu::Texture,
+    texture: Bound,
     /// See [`Original::key`].
     key: u64,
-    group: Option<(u32, wgpu::BindGroup)>,
     /// EXIF orientation of the stored pixels.
     orientation: u32,
 }
@@ -374,6 +353,8 @@ pub struct Base {
     next: Option<([Pieces; 2], usize)>,
     /// Photos of the next scene that are copied to the GPU per frame.
     per_frame: usize,
+    /// [`Scene::number`] of what is there.
+    number: u64,
 }
 
 /// Photos of the next scene that are copied to the GPU per frame, four megabytes. More would
@@ -389,12 +370,25 @@ impl Base {
             glowing: Pieces::new(gpu, "glow"),
             next: None,
             per_frame: PER_FRAME,
+            number: 0,
         }
     }
 
     /// Whether the scene has so many photos that copying them would delay a frame.
     pub fn is_large(&self, scene: &Scene) -> bool {
         scene.base.len() > self.per_frame
+    }
+
+    /// What is new in this scene, if only that has to be copied.
+    fn news<'a>(&self, scene: &'a Scene) -> Option<&'a Changed> {
+        let changed = scene.changed.as_deref()?;
+        (changed.since == self.number && self.all.count as usize == scene.base.len())
+            .then_some(changed)
+    }
+
+    /// Whether this scene can be taken at once, however many photos it has.
+    pub fn is_near(&self, scene: &Scene) -> bool {
+        self.news(scene).is_some()
     }
 
     /// Copies some more of the next scene. Returns whether it is complete, which
@@ -428,11 +422,22 @@ impl Base {
             Some(([all, glowing], done)) if done == scene.base.len() => {
                 (self.all, self.glowing) = (all, glowing);
             }
-            _ => {
-                self.all.write(gpu, &scene.base);
-                self.glowing.write(gpu, &scene.glowing);
-            }
+            _ => match self.news(scene) {
+                Some(changed) => {
+                    for part in &changed.photos {
+                        let part = part.start as usize..part.end as usize;
+                        self.all.write_part(gpu, &scene.base, part);
+                    }
+                    let from = changed.glowing;
+                    self.glowing.write_from(gpu, &scene.glowing, from);
+                }
+                None => {
+                    self.all.write(gpu, &scene.base);
+                    self.glowing.write(gpu, &scene.glowing);
+                }
+            },
         }
+        self.number = scene.number;
     }
 
     /// Photos in each buffer.
@@ -444,7 +449,7 @@ impl Base {
     /// as many in a frame.
     pub fn set_piece(&mut self, gpu: &Gpu, scene: &Scene, size: u32) {
         (self.all.size, self.glowing.size) = (size, size);
-        (self.next, self.per_frame) = (None, size as usize);
+        (self.next, self.per_frame, self.number) = (None, size as usize, 0);
         self.set_scene(gpu, scene);
     }
 }
@@ -477,6 +482,8 @@ pub struct Photos {
     tiny_group: Option<([u32; 2], wgpu::BindGroup)>,
     /// Changes when `tiny` is replaced by a larger texture.
     tiny_generation: u32,
+    /// Changes with what is in it.
+    tiny_written: u64,
     /// Kept until a scene with the same epoch arrives.
     tiny_pending: Vec<TinyLines>,
     /// On their way to the GPU.
@@ -510,6 +517,8 @@ pub struct Look<'a> {
     pub opened: f32,
     /// Something else is drawn in its place.
     pub hidden: Option<usize>,
+    /// What [`visible_photos`] has found for `goal`, if that is known already.
+    pub in_view: Option<&'a [usize]>,
     /// The marked months, and how far all others have faded. See [`Globals::months`].
     pub months: [f32; 4],
     /// Photos have the colors of their groups, and not of their labels.
@@ -660,6 +669,7 @@ impl Photos {
             tiny: atlas(gpu, "tiny", format, [TINY_LINE * 8; 2], 1),
             tiny_group: None,
             tiny_generation: 0,
+            tiny_written: 0,
             tiny_pending: Vec::new(),
             tiny_waiting: VecDeque::new(),
             epoch: 0,
@@ -725,6 +735,7 @@ impl Photos {
             }
             return;
         }
+        self.tiny_written += 1;
         let count = (lines.bytes.len() / TINY_LINE_BYTES) as u32;
         let layers = (lines.first + count).div_ceil(TINY_LINES);
         if layers > self.tiny.depth_or_array_layers() {
@@ -820,28 +831,13 @@ impl Photos {
             let row = *width as usize * 4;
             let rows = (ORIGINAL_BUDGET / row).max(1) as u32;
             let rows = rows.min(height - next.rows);
-            gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &next.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: 0,
-                        y: next.rows,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &rgba[next.rows as usize * row..][..rows as usize * row],
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row as u32),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: *width,
-                    height: rows,
-                    depth_or_array_layers: 1,
-                },
+            let pixels = &rgba[next.rows as usize * row..][..rows as usize * row];
+            write_texture(
+                gpu,
+                &next.texture,
+                [0, next.rows, 0],
+                [*width, rows],
+                pixels,
             );
             next.rows += rows;
             if next.is_complete() {
@@ -882,9 +878,8 @@ impl Photos {
         let previous = self.originals.remove(&photo);
         let mut sharp = Sharp {
             image: Texture {
-                texture,
+                texture: Bound::new(texture),
                 key: original.key,
-                group: None,
                 orientation: original.orientation.into(),
             },
             old: None,
@@ -1059,7 +1054,11 @@ impl Photos {
         };
         let mut candidates = Vec::new();
         let [w, h] = size;
-        for index in visible_photos(scene, motion, goal, size, 0.0) {
+        let in_view = match look.in_view {
+            Some(known) => Cow::Borrowed(known),
+            None => Cow::Owned(visible_photos(scene, motion, goal, size, 0.0)),
+        };
+        for &index in in_view.iter() {
             let base = &scene.base[index];
             let longest = base.width.max(base.height) * zoom as f32;
             // Too small for anything to do, which most are when far out.
@@ -1276,8 +1275,21 @@ impl Photos {
         }
     }
 
+    /// Copies some of what has arrived to the GPU. Once for each frame, before it is planned: how
+    /// much it is at most is what a frame has time for.
+    pub fn upload(&mut self, gpu: &Gpu, now: f64) {
+        self.upload_tiny(gpu);
+        self.upload_thumbs(gpu, now);
+        self.upload_originals(gpu, now);
+    }
+
+    /// Something has arrived that is not on the GPU yet.
+    fn is_uploading(&self) -> bool {
+        !self.pending.is_empty() || !self.arriving.is_empty() || !self.tiny_waiting.is_empty()
+    }
+
     /// Decides what to draw and what to load.
-    pub fn plan(&mut self, gpu: &Gpu, scene: &Scene, look: &Look) -> Plan {
+    pub fn plan(&mut self, scene: &Scene, look: &Look) -> Plan {
         let _scope = scope("frame: plan");
         let Look {
             camera,
@@ -1287,16 +1299,11 @@ impl Photos {
             now,
             ..
         } = *look;
-        self.upload_tiny(gpu);
-        self.upload_thumbs(gpu, now);
-        self.upload_originals(gpu, now);
         let zoom = camera.view.zoom;
         let mut plan = Plan {
             stride: 1,
             enlarge: 1.0,
-            busy: !self.pending.is_empty()
-                || !self.arriving.is_empty()
-                || !self.tiny_waiting.is_empty(),
+            busy: self.is_uploading(),
             ..Default::default()
         };
         // A typical photo is 0.83 long, for a diagonal of 1.
@@ -1508,14 +1515,11 @@ impl Photos {
 
     /// The same for photos that are not on the canvas. Each is as large as its place
     /// allows, from its thumbnail.
-    pub fn plan_at(&mut self, gpu: &Gpu, places: &[Place], max: ThumbSize, now: f64) -> Plan {
-        self.upload_tiny(gpu);
-        self.upload_thumbs(gpu, now);
-        self.upload_originals(gpu, now);
+    pub fn plan_at(&mut self, places: &[Place], max: ThumbSize, now: f64) -> Plan {
         let mut plan = Plan {
             stride: 1,
             enlarge: 1.0,
-            busy: !self.pending.is_empty(),
+            busy: self.is_uploading(),
             ..Default::default()
         };
         let known = |place: &&Place| place.pixels.0 > 0 && place.pixels.1 > 0;
@@ -1594,14 +1598,12 @@ impl Photos {
     /// there is. The last ones of `places` are only loaded if their opacity is 0.
     pub fn plan_slides(
         &mut self,
-        gpu: &Gpu,
         places: &[(Place, f32)],
         asked: &HashMap<PhotoId, u32>,
         max: ThumbSize,
         now: f64,
     ) -> Plan {
-        let mut plan = self.plan_at(gpu, &[], max, now);
-        plan.busy |= !self.arriving.is_empty();
+        let mut plan = self.plan_at(&[], max, now);
         // Of many faces, those that need it most.
         let mut parts: Vec<(usize, f32)> = places
             .iter()
@@ -1619,7 +1621,7 @@ impl Photos {
                 Some(_) => longest.min(PART_PX),
                 None => longest,
             };
-            let soft = self.plan_at(gpu, std::slice::from_ref(place), max, now);
+            let soft = self.plan_at(std::slice::from_ref(place), max, now);
             plan.wants.extend(soft.wants.iter().copied());
             let pixels = place.pixels.0.max(place.pixels.1);
             let (_, more) = best_size(max, place.pixels, longest);
@@ -1682,17 +1684,15 @@ impl Photos {
         plan: &Plan,
         base: &'a mut Base,
     ) -> Draws<'a> {
-        let generation = renderer.generation;
-        let refresh = |group: &mut Option<(u32, wgpu::BindGroup)>, texture: &wgpu::Texture| {
-            if group.as_ref().is_none_or(|(made, _)| *made != generation) {
-                *group = Some((generation, renderer.image_group(gpu, texture, None)));
-            }
-        };
         let atlas = self.tiny_generation;
         for pieces in [&mut base.all, &mut base.glowing] {
             pieces.bind(gpu, renderer, &self.tiny, atlas);
         }
-        let current = [generation, atlas];
+        if !plan.base.is_empty() {
+            let far = (plan.stride, plan.fading);
+            base.all.average(gpu, renderer, far, self.tiny_written);
+        }
+        let current = [renderer.generation, atlas];
         if self
             .tiny_group
             .as_ref()
@@ -1706,30 +1706,27 @@ impl Photos {
                 Images::Tiny => {}
                 Images::Tier(size) => {
                     if let Some(tier) = self.tiers.get_mut(size) {
-                        refresh(&mut tier.group, &tier.texture);
+                        tier.texture.bind(gpu, renderer);
                     }
                 }
                 Images::Previous(photo) => {
                     let old = self.originals.get_mut(photo).and_then(|s| s.old.as_mut());
                     if let Some(old) = old {
-                        refresh(&mut old.group, &old.texture);
+                        old.texture.bind(gpu, renderer);
                     }
                 }
                 Images::Original(photo) => {
                     if let Some(sharp) = self.originals.get_mut(photo) {
-                        refresh(&mut sharp.image.group, &sharp.image.texture);
+                        sharp.image.texture.bind(gpu, renderer);
                     }
                 }
             }
         }
         let group = |images: &Images| match images {
             Images::Tiny => self.tiny_group.as_ref().map(|(_, group)| group),
-            Images::Tier(size) => Some(&self.tiers.get(size)?.group.as_ref()?.1),
-            Images::Previous(photo) => {
-                let old = self.originals.get(photo)?.old.as_ref()?;
-                Some(&old.group.as_ref()?.1)
-            }
-            Images::Original(photo) => Some(&self.originals.get(photo)?.image.group.as_ref()?.1),
+            Images::Tier(size) => self.tiers.get(size)?.texture.group(),
+            Images::Previous(photo) => self.originals.get(photo)?.old.as_ref()?.texture.group(),
+            Images::Original(photo) => self.originals.get(photo)?.image.texture.group(),
         };
         let draws = plan.batches.iter().filter_map(|(images, quads)| {
             Some(Draw {

@@ -9,7 +9,7 @@ use crate::appear::{Drawer, Fade};
 use crate::icons::Icon;
 use crate::shape::Effect;
 use crate::widgets::{Id, Widgets, TARGET};
-use crate::Rect;
+use crate::{Point, Rect};
 
 /// Around what is in a page or a card, in logical pixels.
 pub const PADDING: f32 = 12.0;
@@ -23,6 +23,8 @@ const PICTURES: f64 = 0.15;
 const VEIL: f32 = 0.35;
 /// The narrowest window for a page, in logical pixels. All of it is smaller in others.
 pub const NARROWEST: f32 = 320.0;
+/// The widest button at the bottom of a page, in logical pixels.
+pub const WIDEST_BUTTON: f32 = 300.0;
 
 /// Something that fades in and out, and is dropped once it is gone.
 pub trait Fades {
@@ -172,11 +174,57 @@ impl Page {
         ui.two_lines(self.title + 4.0 * s, middle, room, title, note);
     }
 
+    /// Buttons in rows at the bottom of the window, each with its label, whether it is the main
+    /// one, and what it does. Returns what was pressed, and where the room above them ends.
+    pub fn buttons<A: Copy>(
+        &self,
+        ui: &mut Widgets,
+        inside: Rect,
+        buttons: &[(Id, String, bool, A)],
+    ) -> (Option<A>, f32) {
+        let s = ui.scale;
+        let (gap, target) = (GAP * s, TARGET * s);
+        let columns = if inside.w < 700.0 * s { 2 } else { 4 };
+        let columns = columns.min(buttons.len()).max(1);
+        let width = ((self.right - self.left + gap) / columns as f32 - gap).min(WIDEST_BUTTON * s);
+        let rows = buttons.len().div_ceil(columns) as f32;
+        let end = inside.y + inside.h - PADDING * s;
+        let start = end - rows * (target + gap) + gap;
+        let mut pressed = None;
+        for (i, (id, label, main, what)) in buttons.iter().enumerate() {
+            let rect = Rect::new(
+                self.left + (i % columns) as f32 * (width + gap),
+                start + (i / columns) as f32 * (target + gap),
+                width,
+                target,
+            );
+            if ui.button(*id, rect, None, label, *main) {
+                pressed = Some(*what);
+            }
+        }
+        (pressed, start - gap)
+    }
+
     /// After all else on it.
     pub fn end(self, ui: &mut Widgets) {
         ui.steady = false;
         ui.scale = self.window_scale;
     }
+}
+
+/// Two buttons at the end of a line, for what does not fit at once: back and on. Returns
+/// whether the one that goes on was pressed, or the other, and where the room before them ends.
+pub fn pager(ui: &mut Widgets, [back, next]: [Id; 2], [end, y]: Point) -> (Option<bool>, f32) {
+    let (gap, target) = (GAP * ui.scale, TARGET * ui.scale);
+    let (mut pressed, mut end) = (None, end);
+    for (id, icon, on) in [(next, Icon::Down, true), (back, Icon::Up, false)] {
+        end -= target;
+        if ui.icon_button(id, Rect::new(end, y, target, target), icon) {
+            pressed = Some(on);
+        }
+        end -= gap;
+    }
+    (pressed, end)
 }
 
 /// The height of a card with this height of contents, in logical pixels.

@@ -4,7 +4,7 @@
 
 use crate::appear::Fade;
 use crate::counted::counted;
-use crate::frame::{fades, Fades, Page, Pictures, GAP, NARROWEST, OPENING, PADDING};
+use crate::frame::{fades, pager, Fades, Page, Pictures, GAP, NARROWEST, OPENING, PADDING};
 use crate::photos::Place;
 use crate::review::{date, version_color};
 use crate::theme::alpha;
@@ -41,7 +41,6 @@ const TREE: f32 = 320.0;
 /// One step of the tree.
 const STEP: f32 = 22.0;
 const PHOTO: f32 = 116.0;
-const WIDEST: f32 = 300.0;
 
 /// What the user does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -388,30 +387,15 @@ impl Merges {
         };
         page.title(ui, &title, &note);
         let s = ui.scale;
-        let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
+        let gap = GAP * s;
         let (left, right) = (page.left, page.right);
 
         // From below.
         let buttons = self.buttons();
-        let columns = if inside.w < 700.0 * s { 2 } else { 4 };
-        let columns = columns.min(buttons.len()).max(1);
-        let width = ((right - left + gap) / columns as f32 - gap).min(WIDEST * s);
-        let rows = buttons.len().div_ceil(columns) as f32;
-        let end = inside.y + inside.h - padding;
-        let start = end - rows * (target + gap) + gap;
-        for (i, (id, label, main, what)) in buttons.iter().enumerate() {
-            let rect = Rect::new(
-                left + (i % columns) as f32 * (width + gap),
-                start + (i / columns) as f32 * (target + gap),
-                width,
-                target,
-            );
-            if ui.button(*id, rect, None, label, *main) {
-                act = Some(*what);
-            }
-        }
+        let (pressed, low) = page.buttons(ui, inside, &buttons);
+        act = pressed.or(act);
 
-        let area = Rect::new(left, page.y, right - left, start - page.y - gap);
+        let area = Rect::new(left, page.y, right - left, low - page.y);
         let wide = area.w > (TREE + 300.0) * s;
         let (tree, photos) = if wide {
             let tree = Rect {
@@ -579,13 +563,9 @@ impl Merges {
         let y = area.y + area.h - target;
         let mut end = area.x + area.w;
         if count > self.fitting {
-            for (id, icon, next) in [(PAGE_NEXT, Icon::Down, true), (PAGE_BACK, Icon::Up, false)] {
-                end -= target;
-                if ui.icon_button(id, Rect::new(end, y, target, target), icon) {
-                    act = Some(Act::Page(next));
-                }
-                end -= gap;
-            }
+            let (turn, before) = pager(ui, [PAGE_BACK, PAGE_NEXT], [end, y]);
+            act = turn.map(Act::Page).or(act);
+            end = before;
         }
         let hint = match (branch.depth, self.chosen.is_empty()) {
             _ if count == 0 => "None of its photos is in the group any more",

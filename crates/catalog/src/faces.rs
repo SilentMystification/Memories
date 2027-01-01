@@ -10,7 +10,7 @@ use crate::unions::Union;
 use crate::writer::change;
 use crate::{Catalog, Columns, Error, Fields, Reply};
 use memories_core::PhotoId;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -173,6 +173,18 @@ pub struct Unseen {
     pub source_key: u64,
 }
 
+impl Unseen {
+    /// From the number of a photo, its folder, its path there, and the key of its file.
+    pub(crate) fn of(row: &Row) -> rusqlite::Result<Self> {
+        let root = PathBuf::from(row.get::<_, String>(1)?);
+        Ok(Self {
+            photo: PhotoId(row.get::<_, i64>(0)? as u64),
+            path: root.join(row.get::<_, String>(2)?),
+            source_key: row.get::<_, i64>(3)? as u64,
+        })
+    }
+}
+
 /// What was found in a photo: its number, the key of its file, and the faces.
 pub type Looked = (PhotoId, u64, Vec<FoundFace>);
 
@@ -189,14 +201,7 @@ impl Catalog {
                      AND folder.enabled AND photo.id > ?2
                  ORDER BY photo.id LIMIT ?1",
             )?;
-            let rows = select.query_map(params![limit, after.0 as i64], |r| {
-                let root = PathBuf::from(r.get::<_, String>(1)?);
-                Ok(Unseen {
-                    photo: PhotoId(r.get::<_, i64>(0)? as u64),
-                    path: root.join(r.get::<_, String>(2)?),
-                    source_key: r.get::<_, i64>(3)? as u64,
-                })
-            })?;
+            let rows = select.query_map(params![limit, after.0 as i64], Unseen::of)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
     }

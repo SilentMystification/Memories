@@ -83,6 +83,7 @@ use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
 use memories_profile::scope;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -475,6 +476,8 @@ pub struct Viewer {
     film_opened: Option<PhotoId>,
     /// Labels in the corners of that photo.
     corners: Vec<Rect>,
+    /// See [`Viewer::in_view`].
+    seen_now: OnceCell<Arc<[usize]>>,
     grid: grid::GridView,
     cursor: Point,
 
@@ -657,6 +660,7 @@ impl Viewer {
             others: Vec::new(),
             film_opened: None,
             corners: Vec::new(),
+            seen_now: OnceCell::new(),
             grid: Default::default(),
             cursor: [size[0] / 2.0, size[1] / 2.0],
             scene: Default::default(),
@@ -947,7 +951,7 @@ impl Viewer {
         {
             self.base.start_again();
         }
-        if self.base.is_large(&scene) && !same(&self.scene) {
+        if self.base.is_large(&scene) && !same(&self.scene) && !self.base.is_near(&scene) {
             self.arriving = Some(scene);
         } else {
             self.arriving = None;
@@ -1994,18 +1998,12 @@ impl Viewer {
         shared.text.begin_frame();
         self.shapes.clear();
         self.corners.clear();
-        self.draw_groups(shared);
-        self.draw_cells(shared);
-        self.draw_absent(shared);
-        let shapes_below = self.shapes.list.len() as u32;
-        self.draw_troubles(shared);
-        self.draw_copies(shared);
-        self.draw_written();
-        self.draw_marks(shared);
-        self.draw_kinds(shared);
-        self.draw_selection(shared);
-        self.draw_labels(shared);
-        self.draw_compass(shared);
+        self.seen_now.take();
+        let hidden = self.is_hidden(shared);
+        let shapes_below = match hidden {
+            true => 0,
+            false => self.draw_around_photos(shared),
+        };
         drop(step);
         let step = scope("frame: controls");
         self.draw_controls(shared);
@@ -2027,6 +2025,8 @@ impl Viewer {
         busy |= now < self.dragged_until;
         let goal = self.camera.goal();
         let months = self.timeline.globals(&self.scene.timeline);
+        let in_view = self.seen_now.get().cloned();
+        let there = goal.view == self.camera.view && goal.turn() == self.camera.turn();
         let look = Look {
             camera: &self.camera,
             motion: &self.motion,
@@ -2046,120 +2046,32 @@ impl Viewer {
                 .subject
                 .filter(|_| self.eyes.covers())
                 .map(|(i, _)| i),
+            in_view: in_view.as_deref().filter(|_| there),
             months,
             by_group: self.by_group,
             importing: shared.progress.files_left + shared.progress.thumbs_left > 0,
             now,
         };
-        let there = |review: &&Reviewing| review.covers() && shared.absence.is_none();
-        let review = self.review.as_ref().filter(there);
-        let mut plan = match review {
-            Some(own) => {
-                let max = shared.preferences.settings.max_thumb;
-                let places = &own.places;
-                let mut plan = shared.photos.plan_at(&shared.gpu, places, max, now);
-                plan.quads
-                    .iter_mut()
-                    .for_each(|quad| quad.alpha *= own.pictures());
-                plan
-            }
-            None => shared.photos.plan(&shared.gpu, &self.scene, &look),
+        shared.photos.upload(&shared.gpu, now);
+        let page = self.plan_page(shared, now);
+        let paged = page.is_some();
+        let mut plan = match page {
+            Some(plan) => plan,
+            None => shared.photos.plan(&self.scene, &look),
         };
-        let there = |own: &&Resolving| own.covers() && shared.absence.is_none();
-        let resolving = self.resolving.as_ref().filter(there);
-        if let Some(own) = resolving {
-            let max = shared.preferences.settings.max_thumb;
-            plan = shared.photos.plan_at(&shared.gpu, &own.places, max, now);
-            let shown = own.pictures();
-            plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
-        }
-        let there = |own: &&Merges| own.covers() && shared.absence.is_none();
-        let merges = self.merges.as_ref().filter(there);
-        if let Some(own) = merges {
-            let max = shared.preferences.settings.max_thumb;
-            plan = shared.photos.plan_at(&shared.gpu, &own.places, max, now);
-            let shown = own.pictures();
-            plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
-        }
-        let there = |own: &&PeopleView| own.covers() && shared.absence.is_none();
-        let people = self.people.as_ref().filter(there);
-        if let Some(own) = people {
-            let max = shared.preferences.settings.max_thumb;
-            let places = own.places.iter().map(|place| (*place, own.pictures()));
-            let places: Vec<_> = places.collect();
-            plan = shared
-                .photos
-                .plan_slides(&shared.gpu, &places, &self.loading, max, now);
-        }
-        let there = |own: &&TripsView| own.covers() && shared.absence.is_none();
-        let trips = self.trips.as_ref().filter(there);
-        if let Some(own) = trips {
-            let max = shared.preferences.settings.max_thumb;
-            plan = shared
-                .photos
-                .plan_slides(&shared.gpu, &own.places, &self.loading, max, now);
-        }
-        let trips = trips.is_some();
-        let negative = resolving.and_then(Resolving::quad);
-        let there = |own: &&GroupsView| own.covers() && shared.absence.is_none();
-        let groups = self.groups.as_ref().filter(there).is_some();
-        if groups {
-            plan.draw_nothing();
-        }
-        let resolving =
-            resolving.is_some() || merges.is_some() || people.is_some() || groups || trips;
-        let edited = self.editor.as_ref().filter(|_| shared.absence.is_none());
-        let editing = edited.and_then(Editor::quad);
-        if edited.is_some_and(Editor::covers) {
+        if hidden && !paged {
             // What the canvas needs is loaded, but nothing of it is seen.
             plan.draw_nothing();
         }
-        let slides = self.show.as_ref().filter(|_| shared.absence.is_none());
-        if let Some(show) = slides {
-            let mut places: Vec<(Place, f32)> = Vec::new();
-            for slide in show.slides() {
-                let place = self.place_of_slide(slide.photo);
-                places.extend(place.map(|place| (place, slide.opacity * show.shown())));
-            }
-            let coming = show.coming().and_then(|photo| self.place_of_slide(photo));
-            places.extend(coming.map(|place| (place, 0.0)));
-            let max = shared.preferences.settings.max_thumb;
-            plan = shared
-                .photos
-                .plan_slides(&shared.gpu, &places, &self.loading, max, now);
-        }
-        let showing = slides.is_some();
-        let covering = |atlas: &&Atlas| atlas.covers() && shared.absence.is_none();
-        let atlas = self.atlas.as_ref().filter(covering).filter(|_| !showing);
-        if let Some(atlas) = atlas {
-            let max = shared.preferences.settings.max_thumb;
-            plan = match atlas.trip() {
-                Some(_) => {
-                    shared
-                        .photos
-                        .plan_slides(&shared.gpu, &atlas.slides, &self.loading, max, now)
-                }
-                None => shared.photos.plan_at(&shared.gpu, &atlas.places, max, now),
-            };
-            if atlas.trip().is_none() {
-                let shown = atlas.arrived();
-                plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
-            }
-        }
-        let on_map = atlas.is_some();
-        let covering = |sorter: &&Sorter| sorter.covers() && shared.absence.is_none();
-        let sorter = self.sorter.as_ref().filter(covering);
-        if let Some(sorter) = sorter {
-            let moves = shared.preferences.moves();
-            let places = sorter.places(&self.scene, self.inside(), self.scale, moves);
-            let max = shared.preferences.settings.max_thumb;
-            plan = shared
-                .photos
-                .plan_slides(&shared.gpu, &places, &self.loading, max, now);
-        }
-        let sorting = sorter.is_some();
-        let reviewing =
-            resolving || review.is_some() || edited.is_some() || showing || on_map || sorting;
+        let here = shared.absence.is_none();
+        let negative = self.resolving.as_ref().filter(|own| own.covers() && here);
+        let negative = negative.and_then(Resolving::quad);
+        let edited = self.editor.as_ref().filter(|_| here);
+        let editing = edited.and_then(Editor::quad);
+        let showing = self.show.is_some() && here;
+        let on_map = self.atlas.as_ref().is_some_and(Atlas::covers) && here && !showing;
+        // Something else than the canvas is seen.
+        let reviewing = paged || hidden || edited.is_some();
         let shapes_below = if reviewing {
             self.review_shapes
         } else {
@@ -2340,7 +2252,8 @@ impl Viewer {
             shapes: &self.shapes.list,
             shapes_below,
             base: (draws.base, &plan.base[..]),
-            glow: draws.glow.filter(|_| marks > 0.0),
+            // It belongs to the photos of the canvas, and would shine through a page.
+            glow: draws.glow.filter(|_| marks > 0.0 && !reviewing),
             draws: &draws.photos,
             map: map.as_ref(),
         };

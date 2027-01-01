@@ -24,7 +24,8 @@ use memories_profile::scope;
 use memories_thumbdb::{Info, Reader};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::ops::Index;
+use std::ops::{Index, Range};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
 /// What the base layer needs to draw a photo. Uploaded to the GPU as is.
@@ -110,6 +111,58 @@ pub enum Trouble {
     NotConnected,
 }
 
+/// What differs between the photos of two scenes, so that not all have to be sent to the GPU
+/// again for one more star.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Changed {
+    /// [`Scene::number`] of the other one.
+    pub since: u64,
+    /// In [`Scene::base`].
+    pub photos: Vec<Range<u32>>,
+    /// In [`Scene::glowing`], all from this one on can be others.
+    pub glowing: usize,
+}
+
+impl Changed {
+    /// Photos that are the same between two that are not, and are sent with them.
+    const GAP: u32 = 32;
+    /// More are sent over several frames, with all others.
+    const MOST: u32 = 1 << 16;
+    const MOST_RANGES: usize = 1000;
+
+    fn between(last: &Scene, scene: &Scene) -> Option<Self> {
+        if last.base.len() != scene.base.len() {
+            return None;
+        }
+        let mut photos: Vec<Range<u32>> = Vec::new();
+        let mut all = 0;
+        for (i, (old, new)) in (0..).zip(last.base.iter().zip(scene.base.iter())) {
+            if old == new {
+                continue;
+            }
+            match photos.last_mut() {
+                Some(range) if i <= range.end + Self::GAP => {
+                    all += i + 1 - range.end;
+                    range.end = i + 1;
+                }
+                _ => {
+                    all += 1;
+                    photos.push(i..i + 1);
+                }
+            }
+            if all > Self::MOST || photos.len() > Self::MOST_RANGES {
+                return None;
+            }
+        }
+        let both = last.glowing.iter().zip(scene.glowing.iter());
+        Some(Self {
+            since: last.number,
+            photos,
+            glowing: both.take_while(|(old, new)| old == new).count(),
+        })
+    }
+}
+
 /// Everything there is to draw. Never changes once published.
 #[derive(Debug, Default)]
 pub struct Scene {
@@ -124,6 +177,10 @@ pub struct Scene {
     pub labels: Vec<String>,
     /// Same order as `layout.photos`.
     pub base: Arc<Vec<BasePhoto>>,
+    /// The same number means the same `base` and `glowing`.
+    pub number: u64,
+    /// What is new in them, if that is little.
+    pub changed: Option<Arc<Changed>>,
     /// Where the photos of crowded groups are.
     pub near: Arc<Near>,
     /// Those of them that have stars.
@@ -1090,7 +1147,8 @@ fn set_marks(
     grouped: Arc<Grouped>,
     last: Option<&Scene>,
 ) {
-    let same = |last: &&Scene| scene.arranged > 0 && last.arranged == scene.arranged;
+    let arranged = scene.arranged;
+    let same = |last: &&Scene| arranged > 0 && last.arranged == arranged;
     let equal = |last: &&Scene| last.marks == marks && last.grouped == grouped;
     if let Some(last) = last.filter(same).filter(equal) {
         (scene.marks, scene.base) = (last.marks.clone(), last.base.clone());
@@ -1098,6 +1156,7 @@ fn set_marks(
         scene.colored = last.colored.clone();
         scene.near = last.near.clone();
         scene.glowing = last.glowing.clone();
+        (scene.number, scene.changed) = (last.number, last.changed.clone());
         return;
     }
     let id = &scene.snapshot.photos.id;
@@ -1128,6 +1187,11 @@ fn set_marks(
         scene.glowing = Arc::new(stars.copied().collect());
     }
     (scene.marks, scene.grouped) = (marks, grouped);
+    static NUMBERS: AtomicU64 = AtomicU64::new(1);
+    scene.number = NUMBERS.fetch_add(1, Relaxed);
+    let changed = last.filter(same);
+    let changed = changed.and_then(|last| Changed::between(last, scene));
+    scene.changed = changed.map(Arc::new);
 }
 
 fn marks(facts: Facts, best: &HashMap<u32, u32>) -> HashMap<PhotoId, Mark> {
@@ -1763,6 +1827,8 @@ fn assemble(
         arranged: 0,
         labels,
         base,
+        number: 0,
+        changed: None,
         near,
         glowing: Default::default(),
         places: Default::default(),

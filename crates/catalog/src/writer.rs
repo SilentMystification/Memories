@@ -252,6 +252,18 @@ pub struct Known {
     pub hash: ContentHash,
 }
 
+impl Known {
+    /// From these four in the same order.
+    fn of(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: PhotoId(row.get::<_, i64>(0)? as u64),
+            folder: FolderId(row.get(1)?),
+            path: row.get(2)?,
+            hash: row.get(3)?,
+        })
+    }
+}
+
 /// A photo whose file was found in another place, or with another date.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relink {
@@ -1058,14 +1070,7 @@ impl Catalog {
                 "SELECT id, folder, path, hash FROM photo
                  WHERE file_size = ?1 AND hash IS NOT NULL",
             )?;
-            let rows = select.query_map([file_size as i64], |r| {
-                Ok(Known {
-                    id: PhotoId(r.get::<_, i64>(0)? as u64),
-                    folder: FolderId(r.get(1)?),
-                    path: r.get(2)?,
-                    hash: r.get(3)?,
-                })
-            })?;
+            let rows = select.query_map([file_size as i64], Known::of)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
     }
@@ -1126,14 +1131,7 @@ impl Catalog {
                 "SELECT id, IFNULL(raw_folder, 0), raw_path, raw_hash FROM photo
                  WHERE raw_size = ?1 AND raw_hash IS NOT NULL AND NOT missing",
             )?;
-            let rows = select.query_map([file_size as i64], |r| {
-                Ok(Known {
-                    id: PhotoId(r.get::<_, i64>(0)? as u64),
-                    folder: FolderId(r.get(1)?),
-                    path: r.get(2)?,
-                    hash: r.get(3)?,
-                })
-            })?;
+            let rows = select.query_map([file_size as i64], Known::of)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
     }

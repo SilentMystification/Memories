@@ -66,7 +66,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
 mod exporting;
@@ -1273,8 +1273,10 @@ impl Context {
                 self.event(Event::SideFilesKept(kept));
             }
             Work::BestShot(shots) => {
-                let finder = memories_faces::YuNet::new(&Default::default()).ok();
-                let finder = finder
+                // Made once, and not for every question.
+                static FINDER: LazyLock<Option<memories_faces::YuNet>> =
+                    LazyLock::new(|| memories_faces::YuNet::new(&Default::default()).ok());
+                let finder = FINDER
                     .as_ref()
                     .map(|own| own as &dyn memories_faces::Finder);
                 let look = |photo: &PhotoId| {

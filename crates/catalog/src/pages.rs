@@ -6,7 +6,7 @@ use crate::{Catalog, Error};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 /// A line of text in a photo.
@@ -145,14 +145,7 @@ impl Catalog {
                      AND NOT folder.offline AND folder.enabled
                  ORDER BY photo.id LIMIT ?1",
             )?;
-            let rows = select.query_map(params![limit, after.0 as i64], |r| {
-                let root = PathBuf::from(r.get::<_, String>(1)?);
-                Ok(Unseen {
-                    photo: PhotoId(r.get::<_, i64>(0)? as u64),
-                    path: root.join(r.get::<_, String>(2)?),
-                    source_key: r.get::<_, i64>(3)? as u64,
-                })
-            })?;
+            let rows = select.query_map(params![limit, after.0 as i64], Unseen::of)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
     }

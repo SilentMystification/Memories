@@ -3,7 +3,7 @@
 //! drawn with lines, because no font is loaded yet. It breathes and drifts like the photos do.
 //! If the start takes longer, a bar and a line of text tell what goes on.
 
-use crate::renderer::{bytes_of, Plain};
+use crate::renderer::{bytes_of, window_pipeline, Plain};
 use crate::theme::{by_name, Theme};
 use memories_gpu::{wgpu, Gpu};
 
@@ -289,35 +289,8 @@ impl StartScreen {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, theme: &str, still: bool) -> Self {
         let device = &gpu.device;
         let source = include_str!("shaders/start.wgsl");
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("start"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("start"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let look = (format, Some(wgpu::BlendState::ALPHA_BLENDING));
+        let pipeline = window_pipeline(gpu, "start", source, look);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("start"),
             size: size_of::<Uniforms>() as u64,

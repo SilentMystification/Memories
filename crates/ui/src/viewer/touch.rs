@@ -308,8 +308,7 @@ impl Viewer {
         }
         let theme = shared.theme();
         let max = shared.preferences.settings.max_thumb;
-        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in in_view {
+        for &index in self.in_view().iter() {
             if !self.scene.is_absent(index) {
                 continue;
             }

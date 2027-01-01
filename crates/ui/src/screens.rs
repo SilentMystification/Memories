@@ -1,7 +1,9 @@
 //! One picture across several screens. Everything is drawn once, into a canvas around the
 //! screen where the user began. A window on each screen shows the part that is there.
 
+use crate::renderer::window_pipeline;
 use memories_gpu::{wgpu, Gpu};
+use std::cell::RefCell;
 
 /// A screen as the system has arranged it, in pixels.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +57,8 @@ pub struct Canvas {
     texture: wgpu::Texture,
     format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
+    /// For each window, by the corner of its part.
+    windows: RefCell<Vec<([u32; 2], wgpu::BindGroup)>>,
 }
 
 impl Canvas {
@@ -80,39 +84,12 @@ impl Canvas {
             texture_binding_view_dimension: None,
         });
         let source = include_str!("shaders/screens.wgsl");
-        let module = gpu
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("several screens"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-        let pipeline = gpu
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("several screens"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vertex"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fragment"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            });
+        let pipeline = window_pipeline(gpu, "several screens", source, (format, None));
         Some(Self {
             texture,
             format,
             pipeline,
+            windows: RefCell::default(),
         })
     }
 
@@ -125,14 +102,11 @@ impl Canvas {
         self.texture.create_view(&Default::default())
     }
 
-    /// Fills a window with the part of the canvas that begins at a corner.
-    pub fn show(&self, gpu: &Gpu, window: &wgpu::TextureView, corner: [u32; 2]) {
-        debug_assert_eq!(self.format, self.texture.format());
-        let device = &gpu.device;
+    fn group(&self, gpu: &Gpu, corner: [u32; 2]) -> wgpu::BindGroup {
         let numbers = memories_gpu::storage_buffer(gpu, "corner", 2);
         let bytes: Vec<u8> = corner.iter().flat_map(|side| side.to_le_bytes()).collect();
         gpu.queue.write_buffer(&numbers, 0, &bytes);
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("several screens"),
             layout: &self.pipeline.get_bind_group_layout(0),
             entries: &[
@@ -145,7 +119,21 @@ impl Canvas {
                     resource: numbers.as_entire_binding(),
                 },
             ],
+        })
+    }
+
+    /// Fills a window with the part of the canvas that begins at a corner.
+    pub fn show(&self, gpu: &Gpu, window: &wgpu::TextureView, corner: [u32; 2]) {
+        debug_assert_eq!(self.format, self.texture.format());
+        let mut windows = self.windows.borrow_mut();
+        let known = windows.iter().find(|(at, _)| *at == corner);
+        let group = known.map(|(_, group)| group.clone());
+        let group = group.unwrap_or_else(|| {
+            let group = self.group(gpu, corner);
+            windows.push((corner, group.clone()));
+            group
         });
+        let device = &gpu.device;
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("several screens"),

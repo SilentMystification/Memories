@@ -232,24 +232,65 @@ fn mean_color(first: u32, count: u32, group: u32) -> vec3f {
 // color. Otherwise a cloud would look like noise that changes with every step of the
 // zoom. Every other one fades while its neighbor takes over its color, and is gone when
 // `stride` doubles.
-fn overall(photo: BasePhoto, number: u32, place: u32) -> vec4f {
+//
+// That takes dozens of looks at the small pictures for each photo, and stays the same until
+// `stride` or a picture changes. So `average` does it once, and every frame only reads it.
+struct Averages {
+    stride: u32,
+    // Photos in the buffers before this one.
+    before: u32,
+    // The first in this buffer that is drawn, and how many there are.
+    first: u32,
+    count: u32,
+}
+
+@group(0) @binding(0) var<uniform> averages: Averages;
+// For each photo that is drawn, the color of its own, and the one that it fades into.
+@group(0) @binding(1) var<storage, read_write> made_means: array<vec2u>;
+@group(3) @binding(0) var<storage, read> means: array<vec2u>;
+
+// Roots keep what is dark exact.
+fn packed(color: vec3f) -> u32 {
+    let c = vec3u(round(sqrt(clamp(color, vec3f(), vec3f(1.0))) * 1023.0));
+    return c.x | c.y << 10u | c.z << 20u;
+}
+
+fn unpacked(color: u32) -> vec3f {
+    let c = vec3f(vec3u(color, color >> 10u, color >> 20u) & vec3u(1023u)) / 1023.0;
+    return c * c;
+}
+
+@compute @workgroup_size(128)
+fn average(@builtin(global_invocation_id) id: vec3u) {
+    if id.x >= averages.count {
+        return;
+    }
+    let stride = averages.stride;
+    let place = averages.first + id.x * stride;
+    let group = base[place].group;
+    let back = (averages.before + place) % (2u * stride);
+    let own = mean_color(place, stride, group);
+    // The one before it may be in another buffer.
+    var next = own;
+    if back <= place {
+        next = mean_color(place - back, 2u * stride, group);
+    }
+    made_means[id.x] = vec2u(packed(own), packed(next));
+}
+
+fn overall(place: u32) -> vec4f {
     let stride = globals.stride;
     let fading = globals.far.x;
     if stride == 1u && fading == 0.0 {
         return vec4f();
     }
-    let back = number % (2u * stride);
-    var next = vec3f();
-    if back <= place {
-        next = mean_color(place - back, 2u * stride, photo.group);
-    } else {
-        next = mean_color(place, stride, photo.group);
-    }
+    let both = means[place / stride];
+    let next = unpacked(both.y);
     if stride == 1u {
         // The picture itself fades into it.
         return vec4f(next, fading);
     }
-    return vec4f(mix(mean_color(place, stride, photo.group), next, fading), 1.0);
+    return vec4f(mix(unpacked(both.x), next, fading), 1.0);
 }
 
 // How visible a photo is while some months are marked: all others step back. The same as
@@ -306,7 +347,7 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     out.layer = line / lines;
     out.label = mark(photo.tiny_size);
     out.alpha = select(1.0, 1.0 - globals.far.x, (i & 1u) == 1u) * prominence(photo.tiny_size);
-    out.overall = overall(photo, i * globals.stride, place);
+    out.overall = overall(place);
     out.bounds = vec4f(corner_texel + 0.5, corner_texel + max(tiny - 0.5, vec2f(0.5))) / texels.xyxy;
     return out;
 }
@@ -345,6 +386,12 @@ const GLOW_REACH = 0.3;
 @vertex
 fn glow_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Glow {
     let photo = base[in_buffer(i, v)];
+    if out_of_sight(photo) {
+        // There is enough room in it for the light around a photo.
+        var none: Glow;
+        none.position = vec4f(2.0, 2.0, 0.0, 1.0);
+        return none;
+    }
     let size = photo.size * globals.zoom * breath(photo);
     let stars = f32(extractBits(photo.tiny_size, 19u, 3u));
     let reach = stars / 5.0 * GLOW_REACH * globals.zoom;

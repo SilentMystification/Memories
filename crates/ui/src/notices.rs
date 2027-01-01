@@ -1587,17 +1587,6 @@ struct Drawn {
     passing: Option<(String, bool)>,
 }
 
-/// The part of `rect` that is inside of the view.
-fn within(rect: Rect, view: Option<Rect>) -> Rect {
-    let Some(view) = view else {
-        return rect;
-    };
-    let (x, y) = (rect.x.max(view.x), rect.y.max(view.y));
-    let right = (rect.x + rect.w).min(view.x + view.w);
-    let low = (rect.y + rect.h).min(view.y + view.h);
-    Rect::new(x, y, (right - x).max(0.0), (low - y).max(0.0))
-}
-
 fn title_of(card: &Card, count: usize) -> String {
     let stacked = count > 1;
     match card.topic {
@@ -1640,7 +1629,7 @@ impl Link {
         ui.shapes.clip(view);
         let place = Rect::new(x + before, top, wide.max(tall), tall);
         let clicked = ui.target(id, place).0;
-        ui.shapes.clip(Some(within(card, view)));
+        ui.shapes.clip(Some(card.within(view)));
         let under = Rect::new(x + before, y + (self.size / 2.0 + 1.5) * s, wide, 1.5 * s);
         let color = ui.theme.accent;
         ui.shapes.rounded(under, 0.0, color);
@@ -1737,7 +1726,7 @@ fn draw_card(
     let at = [rect.x + 24.0 * s, title_y];
     icons::draw(ui.shapes, icon, at, 8.0 * s, 0.0, tone);
     // Text does not stick out while the card grows.
-    ui.shapes.clip(Some(within(rect, view)));
+    ui.shapes.clip(Some(rect.within(view)));
     ui.label(&title, text_x, title_y, text_width, 15.0, 1.0);
     // The name of the file in the text leads to it.
     let link = match card.more {
@@ -1803,7 +1792,7 @@ fn draw_card(
         if !whole && ui.target(card.id + LINK, place).0 {
             out.pressed = card.more.clone();
         }
-        ui.shapes.clip(Some(within(rect, view)));
+        ui.shapes.clip(Some(rect.within(view)));
         let under = Rect::new(text_x + before, line_y + 8.0 * s, wide, 1.5 * s);
         let color = ui.theme.accent;
         ui.shapes.rounded(under, 0.0, color);

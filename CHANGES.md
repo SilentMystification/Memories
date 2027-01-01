@@ -108,6 +108,7 @@ You can now see your photos in a calendar, by year, month, week or day. You can 
 - The screen can stay on during long work, or at all times.
 
 ## Fixes
+- The glow of photos with stars no longer shows over the pages, such as "All groups".
 - In portrait mode, the search, the settings, the help and the menu button stay at the top.
 - The notice about a new version has its Install button.
 - Copies with another resolution or compression are now combined more often, such as photos of a clear sky.

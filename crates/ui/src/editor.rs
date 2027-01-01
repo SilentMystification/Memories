@@ -6,10 +6,9 @@
 
 use crate::appear::Fade;
 use crate::icons::Icon;
-use crate::renderer::{original_texture, PhotoQuad, Renderer, Shrinker};
+use crate::renderer::{original_texture, write_texture, Bound, PhotoQuad, Renderer, Shrinker};
 use crate::theme::{alpha, Theme};
 use crate::versions::seen;
-use crate::video::write;
 use crate::widgets::{Held, Id, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{Edit, Flip, KnownLens, Lens, Light, NoLens, Original, PhotoId};
@@ -139,9 +138,8 @@ fn number(light: &mut Light, index: usize) -> &mut i8 {
 }
 
 struct Picture {
-    texture: wgpu::Texture,
+    texture: Bound,
     orientation: u32,
-    images: Option<(u32, wgpu::BindGroup)>,
 }
 
 pub struct Editor {
@@ -227,12 +225,11 @@ impl Editor {
             return;
         }
         let texture = original_texture(gpu, width, height, 1);
-        write(gpu, &texture, &original.rgba);
+        write_texture(gpu, &texture, [0; 3], [width, height], &original.rgba);
         shrinker.run(gpu, &texture);
         self.picture = Some(Picture {
-            texture,
+            texture: Bound::new(texture),
             orientation: original.orientation.into(),
-            images: None,
         });
     }
 
@@ -593,16 +590,12 @@ impl Editor {
     /// Call before [`Editor::images`], after the quads were uploaded.
     pub fn bind(&mut self, gpu: &Gpu, renderer: &Renderer) {
         if let Some(picture) = &mut self.picture {
-            let made = picture.images.as_ref().map(|(made, _)| *made);
-            if made != Some(renderer.generation) {
-                let group = renderer.image_group(gpu, &picture.texture, None);
-                picture.images = Some((renderer.generation, group));
-            }
+            picture.texture.bind(gpu, renderer);
         }
     }
 
     pub fn images(&self) -> Option<&wgpu::BindGroup> {
-        Some(&self.picture.as_ref()?.images.as_ref()?.1)
+        self.picture.as_ref()?.texture.group()
     }
 
     /// Everything above the photo.

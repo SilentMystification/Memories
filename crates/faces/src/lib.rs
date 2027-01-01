@@ -9,6 +9,9 @@ pub mod who;
 mod yunet;
 
 pub use align::upright;
+/// Why a model could not be used.
+pub use memories_nets::Error;
+
 pub use memories_nets::Cards;
 pub use sface::Sface;
 pub use yunet::YuNet;
@@ -213,18 +216,6 @@ pub fn likeness(a: &[f32], b: &[f32]) -> f32 {
         false => 0.0,
     }
 }
-
-/// Why a model could not be used.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(String);
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}
 
 fn failed(what: &str, why: impl fmt::Display) -> Error {
     Error(format!("{what}: {why}"))

@@ -675,3 +675,47 @@ fn photos_are_shown_in_a_grid_and_in_the_cloud_again() {
     test.rest();
     assert_eq!(anchors(&test), before);
 }
+
+/// The GPU gets only the photo that has changed, and the glow belongs to the photos: nothing
+/// of it is over a page.
+#[test]
+fn a_star_is_sent_alone_and_glows_only_around_photos() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    test.quiet();
+    test.input(Input::Key(Key::Groups));
+    test.rest();
+    let page = test.pixels();
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    for i in 0..9 {
+        let before = test.viewer.scene().number;
+        let photo = test.viewer.scene().photo_id(i);
+        test.shared.assign(vec![photo], "Rating", "5");
+        test.until("the star", |t| t.viewer.scene().glowing.len() == i + 1);
+        let changed = test.viewer.scene().changed.clone().unwrap();
+        assert_eq!(changed.since, before);
+        let only = i as u32..i as u32 + 1;
+        assert_eq!(changed.photos, [only]);
+    }
+    test.quiet();
+    test.input(Input::Key(Key::Groups));
+    test.rest();
+    assert!(page == test.pixels(), "something is over the page");
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+
+    // The same picture as when all photos are sent again, in one buffer and in several. In a
+    // small window only the base layer has them.
+    test.viewer.resize(SIZE.map(|side| side as f32 / 4.0), 1.0);
+    test.rest();
+    test.step = 0.0;
+    test.frame();
+    let patched = test.pixels();
+    for piece in [1 << 20, 4] {
+        test.viewer.set_piece(&test.shared, piece);
+        test.frame();
+        assert!(patched == test.pixels(), "{piece} photos in a buffer");
+    }
+}

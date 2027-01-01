@@ -3,12 +3,12 @@
 
 use crate::appear::Fade;
 use crate::counted::counted;
-use crate::frame::{fades, Fades, Page, Pictures, GAP, OPENING, PADDING};
+use crate::frame::{fades, pager, Fades, Page, Pictures, GAP, OPENING, PADDING};
 use crate::overlay::bytes;
 use crate::photos::Place;
 use crate::theme::{alpha, contrast, mix, rgb, Color, Theme};
 use crate::widgets::{Id, Widgets, TARGET};
-use crate::{icons::Icon, Rect};
+use crate::Rect;
 use memories_engine::{Criterion, PhotoId, Picture, Progress, Removal, Removed, Review, Version};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -573,13 +573,9 @@ impl Reviewing {
         let y = area.y + area.h - bar;
         let mut end = area.x + area.w;
         if paged {
-            for (id, icon, next) in [(PAGE_NEXT, Icon::Down, true), (PAGE_BACK, Icon::Up, false)] {
-                end -= target;
-                if ui.icon_button(id, Rect::new(end, y, target, target), icon) {
-                    act = Some(Act::Page(next));
-                }
-                end -= gap;
-            }
+            let (turn, before) = pager(ui, [PAGE_BACK, PAGE_NEXT], [end, y]);
+            act = turn.map(Act::Page).or(act);
+            end = before;
         }
         let hint = "Press a file to change whether it stays";
         let mut text = match self.message.as_str() {

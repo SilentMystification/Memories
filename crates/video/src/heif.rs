@@ -3,7 +3,7 @@
 //! and cameras write them. All others are `None`, and our decoder on the processor does them.
 
 use crate::h265::{self, Settings, Vui};
-use memories_core::boxes::{boxes, find, kinds, parts, places, properties, Grid, Reader};
+use memories_core::boxes::{boxes, parts, properties, Grid, Meta, Reader};
 use std::ops::Range;
 
 /// Pictures in one file. Phones have fewer than 200.
@@ -204,23 +204,14 @@ fn about(ipco: &[u8], numbers: &[usize]) -> Option<About> {
 
 impl Heif {
     pub fn read(file: &[u8]) -> Option<Self> {
-        let meta = find(file, b"meta")?;
-        // Its own numbers come before what is in it.
-        let meta = meta.start + 4..meta.end;
-        let inside = file.get(meta.clone())?;
-        let part = |kind| find(inside, kind).map(|at| &inside[at]);
-        let idat =
-            find(inside, b"idat").map_or(0..0, |at| at.start + meta.start..at.end + meta.start);
-        let mut pitm = Reader::new(part(b"pitm")?);
-        let primary = match pitm.number(4)? >> 24 {
-            0 => pitm.short()?,
-            _ => pitm.long()?,
-        };
-        let kinds = kinds(part(b"iinf")?)?;
-        let places = places(part(b"iloc")?, &idat, file.len())?;
-        let iprp = part(b"iprp")?;
-        let ipco = &iprp[find(iprp, b"ipco")?];
-        let ipma = &iprp[find(iprp, b"ipma")?];
+        let Meta {
+            ipco,
+            ipma,
+            iref,
+            kinds,
+            places,
+            primary,
+        } = Meta::read(file)?;
         let about = |item| about(ipco, &properties(ipma, item)?);
 
         let whole = about(primary)?;
@@ -232,7 +223,7 @@ impl Heif {
                 };
                 let grid = Grid::read(&file[at.clone()])?;
                 let (columns, rows, size) = (grid.columns, grid.rows, grid.size);
-                (columns, rows, size, parts(part(b"iref")?, primary)?)
+                (columns, rows, size, parts(iref?, primary)?)
             }
             _ => return None,
         };

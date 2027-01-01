@@ -96,7 +96,8 @@ pub use memories_cluster::{
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{
-    Edit, Flip, FolderId, KnownLens, Lens, Light, PhotoId, PhotoSource, Settings, Shot, ThumbSize,
+    unturned, Edit, Flip, FolderId, KnownLens, Lens, Light, PhotoId, PhotoSource, Settings, Shot,
+    ThumbSize,
 };
 pub use memories_faces::who::Guesses;
 pub use memories_faces::{model as face_model, Model as FaceModel, MODELS as FACE_MODELS};
@@ -130,7 +131,7 @@ pub use prune::{Bin, OpenBin, Refusal};
 pub use reading::{OpenReader, Page, TextModelNews, Words};
 pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::import_label;
-pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
+pub use scene::{BasePhoto, Changed, Mark, Scene, Trouble, View};
 pub use search::Example;
 pub use second_disk::{Alone, Checked, Copied, SecondDisk};
 pub use side_files::{SideFiles, SideFilesUndone};
