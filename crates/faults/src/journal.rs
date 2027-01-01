@@ -430,7 +430,12 @@ mod tests {
     fn a_file_that_ends_the_program_twice_is_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path();
-        let all = files(folder, &["a\nb.jpg", "é\\c.jpg", "d.jpg"]);
+        // Windows allows no such names.
+        let odd = match cfg!(windows) {
+            true => ["a b.jpg", "é.jpg", "d.jpg"],
+            false => ["a\nb.jpg", "é\\c.jpg", "d.jpg"],
+        };
+        let all = files(folder, &odd);
         let start = || Journal::open(folder, "1");
 
         let (first, past) = start();

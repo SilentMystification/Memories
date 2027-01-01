@@ -94,7 +94,7 @@ The test `a_drive_can_leave_at_any_moment` takes the drive away at 40 different 
 
 - **Errors and panics inside the program.** `catch` is the only function that stops a panic. Jobs, decoders, drivers, models, the engine and each call of the system to the window run in it. New code must use it, and not `catch_unwind`. `Kind` says what an error is about: a full disk, damage, a file that is away, no permission, or a panic. Each library converts its errors to a `Fault`.
 - **Errors of the library itself** go to `Coordinator::fault` (`coordinator/trouble.rs`), and only the kind decides:
-  - *Full disk*: work in the background waits. Every five seconds `Work::Room` looks whether 64 MB are free. Then everything is scanned again, which finds what could not be stored. Exports and imports go on, because they can go to another disk.
+  - *Full disk*: work in the background waits. Every five seconds `Work::Room` looks whether 64 MB are free, or an eighth of a smaller disk. Then everything is scanned again, which finds what could not be stored. Exports and imports go on, because they can go to another disk.
   - *Damaged*: work in the background stops and `Work::FindWayBack` looks for the best backup.
   - *Anything else* is told, and the other work goes on.
 - **The engine ends by an error**: `Event::Stopped`. The app opens the library again, at most twice in ten minutes.

@@ -119,6 +119,8 @@ struct Ui {
     brought: Vec<Brought>,
     exported: Vec<Exported>,
     low: Vec<LowSpace>,
+    /// The library waits for space.
+    full: bool,
     /// The library could not be opened.
     fatal: bool,
     /// The last question whether everything is done, and the last answer.
@@ -128,6 +130,7 @@ struct Ui {
 
 impl Ui {
     fn start(data: &Path) -> Self {
+        Engine::hurry();
         Self {
             engine: Engine::undisturbed(data.to_owned(), GpuImport::Off, None, Arc::new(|| {})),
             scene: Default::default(),
@@ -136,6 +139,7 @@ impl Ui {
             brought: Vec::new(),
             exported: Vec::new(),
             low: Vec::new(),
+            full: false,
             fatal: false,
             asked: 0,
             done: 0,
@@ -156,6 +160,7 @@ impl Ui {
                 Event::Brought(_, result) => self.brought.push(result),
                 Event::Exported(_, result) => self.exported.push(result),
                 Event::LowSpace(disk) => self.low.push(disk),
+                Event::NoRoom(disk) => self.full = disk.is_some(),
                 _ => {}
             }
         }
@@ -245,7 +250,7 @@ fn the_library_survives_a_full_disk() {
     let second = dir.path().join("second");
     photos(&second, 60);
     ui.engine.add_folder(second.clone());
-    ui.until("the news", |ui| !ui.problems.is_empty());
+    ui.until("the news", |ui| ui.full);
     for i in 0..20 {
         ui.engine.assign(ids.clone(), "Group", &format!("{i}"));
     }
@@ -254,16 +259,17 @@ fn the_library_survives_a_full_disk() {
     assert!(ui.has("Before", 5), "{:?}", ui.groups());
     drop(ui);
 
-    // It opens while the disk is still full, or says why not, and harms nothing.
+    // It opens while the disk is still full, and harms nothing.
     let mut ui = Ui::start(&data);
     ui.finish();
-    drop(ui);
-
-    fs::remove_file(filler).unwrap();
-    let mut ui = Ui::start(&data);
+    assert!(!ui.fatal, "{:?}", ui.problems);
     ui.engine.add_folder(second.clone());
+    ui.until("the news again", |ui| ui.full);
+
+    // It goes on by itself.
+    fs::remove_file(filler).unwrap();
     ui.until("all of them", |ui| {
-        ui.files() == 70 && ui.progress.is_idle()
+        ui.files() == 70 && ui.progress.is_idle() && !ui.full
     });
     ui.until("the group", |ui| ui.has("Before", 5));
     ui.engine.assign(ids[..3].to_vec(), "Group", "After");

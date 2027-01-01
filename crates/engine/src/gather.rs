@@ -115,7 +115,8 @@ pub(crate) fn space_of(folder: &Path) -> LowSpace {
 pub(crate) fn has_room(folder: &Path) -> bool {
     existing(folder)
         .and_then(|path| space(path).ok())
-        .is_none_or(|(free, _)| free >= ROOM)
+        // A very small disk never has so much.
+        .is_none_or(|(free, total)| free >= ROOM.min(total / 8))
 }
 
 /// `real` paths have no links in them, so that they can be compared.
