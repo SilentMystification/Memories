@@ -123,10 +123,10 @@ impl Viewer {
         first.map(|index| *index as usize)
     }
 
-    /// The same, if it is a video.
+    /// The same, if it can play.
     pub(super) fn film_of_show(&self) -> Option<usize> {
         let index = self.index_of_slide()?;
-        self.scene.is_video(index).then_some(index)
+        self.scene.may_play(index).then_some(index)
     }
 
     /// A photo fills this window that was made for photos.
@@ -248,7 +248,9 @@ impl Viewer {
             } else if show.started && self.screen.state().playing == show.paused {
                 self.screen.toggle();
             }
-            plays = show.started && !ended;
+            // One that plays over and over has no end to wait for.
+            let ends = film.is_some_and(|index| self.scene.is_video(index));
+            plays = ends && show.started && !ended;
         }
         show.update(seconds, here, next, plays || waits);
         let busy = show.is_busy();

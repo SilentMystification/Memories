@@ -38,7 +38,6 @@ The user agreed to these on 2026-12-31. They are not shelved.
 2. **Backup check**: compare the library with a second disk, say which photos exist only once, and copy only those.
 3. **All common file types, and the less common ones** (user, 2026-12-31: "We should support all common file types", "Unpopular formats should also be added"):
    - Done on 2027-01-01: all pictures, RAW files and videos that were agreed. PDF is a setting that is off at first. `docs/architecture.md` ("Other pictures", "Other videos") says how.
-   - Not done yet: GIF and WebP that play.
    - Known limits: RAW files of these old cameras show the preview in the file, not the sensor data. IIQ, MOS, MEF, FFF, MRW, SRF, SR2 and GPR were never tried with a real file. CRW of the PowerShot Pro70 and DNG without a preview (some Android phones) cannot be shown. FLV, OGV and DV cannot be played by Windows itself.
 4. **Live Photos**: join an iPhone photo and its short video into one.
 5. **Best photo of a burst**: suggest the sharpest one with open eyes. First asked for on 2026-12-26 ("finding the best of similar photos").

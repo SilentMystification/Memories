@@ -121,7 +121,7 @@ impl Viewer {
         let opened = self.focused.or_else(single);
         let (scene, covered) = (self.scene.clone(), self.is_covered());
         let is_film =
-            |index: &usize| *index < scene.base.len() && scene.is_video(*index) && !covered;
+            |index: &usize| *index < scene.base.len() && scene.may_play(*index) && !covered;
         let opened = opened.filter(is_film).or_else(|| self.film_of_show());
         let max = shared.preferences.settings.max_thumb;
         // The latest counts: what was just opened, what the user zooms in on, and then what

@@ -172,6 +172,10 @@ impl Stage {
             Err(RecvTimeoutError::Disconnected) => Next::End,
         }
     }
+    /// Nobody watches any more, so long work can end.
+    pub fn is_over(&self) -> bool {
+        self.common.closed.load(Relaxed)
+    }
 
     pub fn show(&self, picture: Picture) {
         self.show_frame(Frame::Pixels(picture));

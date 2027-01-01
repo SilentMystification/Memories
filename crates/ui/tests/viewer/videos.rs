@@ -277,3 +277,42 @@ fn a_nearly_full_disk_is_told_once_and_can_be_silenced() {
     test.shared.show_low_space(&disk);
     assert!(test.titles().is_empty(), "never again");
 }
+
+#[test]
+fn a_moving_picture_plays_over_and_over() {
+    let Some(mut test) = Test::with_files_and_pixels() else {
+        return;
+    };
+    let gif = include_bytes!("../../../codec/tests/data/play.gif");
+    let still = include_bytes!("../../../codec/tests/data/photo.webp");
+    std::fs::write(test.photos.join("play.gif"), gif).unwrap();
+    std::fs::write(test.photos.join("still.webp"), still).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    test.until("the pictures", |t| {
+        t.viewer.scene().base.len() == 11 && t.shared.progress().is_idle()
+    });
+    test.quiet();
+    test.rest();
+    let scene = test.viewer.scene();
+    let [gif, still] = ["GIF", "WEBP"].map(|kind| {
+        let mut all = 0..scene.base.len();
+        all.find(|i| scene.kinds(*i) == [kind]).unwrap()
+    });
+    assert!(!scene.is_video(gif));
+    test.watch(gif);
+    test.until("it plays", |t| t.viewer.video().playing);
+    assert_eq!(test.viewer.video().duration, 600);
+    // It begins again without an end.
+    for _ in 0..2 {
+        test.until("the last one", |t| t.viewer.video().position == 500);
+        test.until("the first one", |t| t.viewer.video().position == 0);
+    }
+    test.input(Input::Key(Key::Space));
+    test.until("it stands", |t| !t.viewer.video().playing);
+    test.watch(still);
+    for _ in 0..40 {
+        test.frame();
+    }
+    assert_eq!(test.viewer.video().duration, 0);
+    assert!(!test.there(VIDEO_PLAY));
+}

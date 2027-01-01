@@ -389,6 +389,18 @@ impl Scene {
         let row = self.layout.photos.get(index).map(|photo| photo.row);
         row.is_some_and(|row| self.snapshot.photos.is_video(row as usize))
     }
+    /// Whether it can play in the window: a video, or a picture of a type that can move. Only
+    /// the file says whether it does. One that the user has changed stands still.
+    pub fn may_play(&self, index: usize) -> bool {
+        let Some(photo) = self.layout.photos.get(index) else {
+            return false;
+        };
+        let photos = &self.snapshot.photos;
+        let kind = photos.kinds[photo.row as usize][0].name();
+        photos.is_video(photo.row as usize)
+            || matches!(kind, Some("GIF" | "WEBP"))
+                && !photos.edited.contains_key(&self.photo_id(index))
+    }
 
     /// Milliseconds of a video, or 0 if this is none or nobody knows.
     pub fn duration(&self, index: usize) -> u32 {

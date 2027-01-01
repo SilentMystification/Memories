@@ -4,6 +4,7 @@
 mod avif;
 mod drawn;
 mod modern;
+pub mod moving;
 mod psd;
 
 pub(crate) use avif::{is_avif, wide as avif_colors};

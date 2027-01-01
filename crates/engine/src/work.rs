@@ -1224,6 +1224,9 @@ impl Context {
                 let events = self.out.events.lock();
                 let waker = events.unwrap_or_else(PoisonError::into_inner).waker.clone();
                 let opened = match self.catalog.photo_path(*video) {
+                    Ok(path) if !is_video_file(&path) => {
+                        video::open_picture(&path, move || waker())
+                    }
                     Ok(path) => video::open(&path, move || waker()),
                     Err(error) => video::Opened::Failed(error.to_string()),
                 };

@@ -1,6 +1,7 @@
 //! Pictures that stand for videos, and playing them.
 
 use memories_codec::image::{self, Image};
+use memories_codec::other::moving::Moving;
 use memories_video::{Ask, Failure, Frames, Next, Picture, Player, Stage};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -16,6 +17,8 @@ pub enum Opened {
     /// The operating system has programs for it.
     Elsewhere(PathBuf),
     Failed(String),
+    /// It is a picture that does not move.
+    Still,
 }
 
 /// Opens a video, which does not begin to play yet. `wake` is called for all that is new.
@@ -41,6 +44,76 @@ pub(crate) fn open(path: &Path, wake: impl Fn() + Send + Sync + 'static) -> Open
     player.map_or_else(Opened::Failed, |player| {
         Opened::Here(player, path.to_owned())
     })
+}
+
+/// Opens a picture, in case it is one that moves. It plays over and over.
+pub(crate) fn open_picture(path: &Path, wake: impl Fn() + Send + Sync + 'static) -> Opened {
+    // What is wrong with a picture is told when it is shown.
+    let moving = memories_ingest::open(path).ok().and_then(|mut file| {
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).ok()?;
+        Moving::open(data)
+    });
+    let Some(moving) = moving else {
+        return Opened::Still;
+    };
+    let player = Player::start(wake, move |stage| play_moving(moving, stage));
+    player.map_or(Opened::Still, |player| {
+        Opened::Here(player, path.to_owned())
+    })
+}
+
+/// Shows one picture after the other, and then the first one again.
+fn play_moving(mut moving: Moving, stage: &mut Stage) -> Result<(), String> {
+    let duration = moving.duration();
+    stage.tell(|state| {
+        state.duration = duration;
+        state.decoder = "our own decoder";
+    });
+    // When the one that is shown began, while it plays.
+    let mut since: Option<Instant> = None;
+    let mut position = 0;
+    let mut shown = None;
+    loop {
+        let number = moving.at(position);
+        if shown != Some(number) {
+            let pixels = moving.picture(number, || stage.is_over());
+            if let Some(rgba) = pixels {
+                let (width, height) = (moving.width, moving.height);
+                stage.show(Picture {
+                    width,
+                    height,
+                    rgba,
+                });
+            } else if shown.is_none() {
+                return Err("there are no pictures in it".into());
+            }
+            shown = Some(number);
+        }
+        stage.tell(|state| state.position = position);
+        // Each one is shown for its whole time. On a slow computer it takes longer, as all of
+        // them have to be decoded anyway.
+        let wait = since.map_or(Duration::from_secs(3600), |since| {
+            let time = moving.ends[number].saturating_sub(position);
+            Duration::from_millis(time.into()).saturating_sub(since.elapsed())
+        });
+        match stage.next(wait) {
+            Next::End => return Ok(()),
+            Next::Time if since.is_some() => {
+                position = moving.ends[number] % duration;
+                since = Some(Instant::now());
+            }
+            Next::Ask(Ask::Play(on)) => {
+                since = on.then(Instant::now);
+                stage.tell(|state| state.playing = on);
+            }
+            Next::Ask(Ask::Seek(at)) => {
+                position = at.min(duration.saturating_sub(1));
+                since = since.map(|_| Instant::now());
+            }
+            Next::Time | Next::Ask(Ask::Longest(_) | Ask::Volume(_) | Ask::Pixels) => {}
+        }
+    }
 }
 
 /// Pictures that are decoded beside each other, before it is time for them. One of 4K takes as

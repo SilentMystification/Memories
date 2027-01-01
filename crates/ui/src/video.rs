@@ -385,6 +385,7 @@ impl Screen {
             }
             Opened::Elsewhere(path) => self.elsewhere = Some(path),
             Opened::Failed(error) => self.error = Some(error),
+            Opened::Still => {}
         }
     }
 

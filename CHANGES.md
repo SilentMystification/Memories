@@ -12,7 +12,8 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
-- TIFF, WebP and GIF files are now in the library. An animated GIF shows its first picture.
+- TIFF, WebP and GIF files are now in the library.
+- Animated GIF and WebP files play when you open them.
 - AVIF, JPEG XL, JPEG 2000 and Photoshop files are in the library too.
 - RAW files of Leica, GoPro, Kodak, Minolta, Sigma, Mamiya, Phase One and older Canon cameras are in the library.
 - SVG files are in the library too.
