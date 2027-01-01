@@ -239,7 +239,10 @@ impl Finder {
                 y += target + gap;
             }
             let wide = (inner - gap) / 2.0;
-            for (i, name) in ["Suggestions", "Filter and group"].into_iter().enumerate() {
+            for (i, name) in ["Suggestions", "Categories and grouping"]
+                .into_iter()
+                .enumerate()
+            {
                 let rect = Rect::new(left + i as f32 * (wide + gap), y, wide, target);
                 let front = self.filtering == (i == 1);
                 if ui.button(TABS + i as u64, rect, None, name, front) {

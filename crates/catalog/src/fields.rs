@@ -81,10 +81,12 @@ pub struct Field {
 }
 
 impl Field {
-    /// How the user sees it. Keywords are called tags on the screen.
+    /// How the user sees it. Keywords are called tags on the screen,
+    /// and a device is a camera.
     pub fn shown(&self) -> &str {
         match self.name.as_str() {
             KEYWORD => "Tag",
+            DEVICE_NAME => "Camera name",
             name => name,
         }
     }

@@ -43,9 +43,9 @@ The user agreed to these on 2026-12-31. They are not shelved.
 5. ~~**Best photo of a burst**~~: done on 2027-01-01, as a suggestion in the menu of a burst. Not tried with real bursts.
 6. ~~**Cleanup page**~~: done on 2027-01-01. Photos blurred by a movement in only one direction are often not found.
 7. ~~**Trip story**~~: done on 2027-01-01. Possible later: small pictures at each stop, and a video file of the story.
+8. ~~**People over time**~~: done on 2027-01-01, as "Over the years" on the page of a person.
+9. ~~**New words on the screen**~~: done on 2027-01-01. `terms.md` has the words.
 
-## Offered, no answer yet
+## Refused by the user
 
-- **Private groups**: hidden from the views, the search and the slideshow until they are unlocked.
-- **People over time**: one person by year.
-- **New words on the screen**: the table at the end of `terms.md`.
+- **Private groups**, 2027-01-01: "no, a user can create a second private library".

@@ -132,7 +132,7 @@ fn items(numbers: &Numbers) -> Vec<(String, &'static str)> {
         (count(numbers.copies), "Duplicates"),
         (bytes(numbers.size), "Library size"),
         (bytes(numbers.copies_size), "In duplicates"),
-        (count(numbers.devices.into()), "Devices"),
+        (count(numbers.devices.into()), "Cameras"),
         (count(numbers.days.into()), "Days with photos"),
     ]);
     if let Some([first, last]) = numbers.years {

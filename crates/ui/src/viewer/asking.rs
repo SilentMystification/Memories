@@ -1354,7 +1354,7 @@ impl Viewer {
             let has = |photo: &PhotoId| value.photos.binary_search(photo).is_ok();
             photos.iter().any(has)
         });
-        let title = format!("Which device took {}?", Self::named(&photos));
+        let title = format!("Which camera took {}?", Self::named(&photos));
         self.pick(
             Purpose::DeviceName(photos, field, given),
             title,

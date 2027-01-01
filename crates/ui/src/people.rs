@@ -10,9 +10,10 @@ use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
-    AboutFaces, Face, FaceModelNews, People, PeopleGuess, PhotoId, Scene, PEOPLE_FIELD,
+    year, AboutFaces, Face, FaceModelNews, People, PeopleGuess, PhotoId, Scene, NO_DATE,
+    PEOPLE_FIELD,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 pub const CLOSE: Id = crate::widgets::Id(5003);
@@ -32,6 +33,8 @@ pub const PHOTOS: Id = crate::widgets::Id(1912);
 pub const RENAME: Id = crate::widgets::Id(1913);
 pub const SAME: Id = crate::widgets::Id(1914);
 pub const MERGES: Id = crate::widgets::Id(1915);
+/// The person in each year.
+pub const YEARS: Id = crate::widgets::Id(1917);
 pub const FETCH: Id = crate::widgets::Id(1916);
 /// One for each picture that is visible.
 pub const TILES: Id = crate::widgets::Id(2000);
@@ -78,6 +81,8 @@ pub enum Act {
     LeaveOut,
     Photos,
     Rename,
+    /// One tile for each year.
+    Years,
     /// Two people are one.
     Same,
     Merges,
@@ -118,6 +123,10 @@ pub struct PeopleView {
     /// Of the person that is shown: confirmed ones, and guesses.
     known: Vec<u32>,
     maybe: Vec<u32>,
+    /// Of the person that is shown, one for each year in which there are photos, and whether
+    /// they are shown.
+    years: Vec<Card>,
+    by_year: bool,
     /// Of an unknown group or a photo.
     faces: Vec<u32>,
     chosen: BTreeSet<u32>,
@@ -179,6 +188,43 @@ pub fn faces_in(scene: &Scene, photo: PhotoId) -> Vec<u32> {
     own.into_iter().map(|(_, id)| id).collect()
 }
 
+/// The photos of a person by year, from the first one on, each with the clearest confirmed face.
+fn years(scene: &Scene, person: u32, known: &[u32]) -> Vec<Card> {
+    let photos = &scene.snapshot.photos;
+    let year_of = |photo: PhotoId| {
+        let taken = photos.taken[photos.position(photo)?];
+        (taken != NO_DATE).then(|| year(taken))
+    };
+    let mut all: BTreeMap<i64, (usize, Vec<(u64, u32)>)> = BTreeMap::new();
+    let value = scene.snapshot.fields.value(person);
+    for photo in value.iter().flat_map(|value| value.photos.iter()) {
+        if let Some(year) = year_of(*photo) {
+            all.entry(year).or_default().0 += 1;
+        }
+    }
+    for id in known {
+        let Some(face) = photos.faces.get(id) else {
+            continue;
+        };
+        let own = year_of(face.photo).and_then(|year| all.get_mut(&year));
+        if let (Some(own), Some(row)) = (own, photos.position(face.photo)) {
+            let [_, _, w, h] = face.found.rect.map(u64::from);
+            let size = (w * photos.width[row] as u64).min(h * photos.height[row] as u64);
+            own.1.push((size * face.found.sure as u64, *id));
+        }
+    }
+    let card = |(year, (count, mut faces)): (i64, (usize, Vec<(u64, u32)>))| {
+        faces.sort_unstable_by(|a, b| b.cmp(a));
+        Card {
+            who: Who::Person(person),
+            faces: faces.into_iter().map(|(_, id)| id).collect(),
+            name: year.to_string(),
+            note: counted(count, "photo"),
+        }
+    };
+    all.into_iter().map(card).collect()
+}
+
 fades!(PeopleView);
 
 impl PeopleView {
@@ -193,6 +239,8 @@ impl PeopleView {
             unnamed: Vec::new(),
             known: Vec::new(),
             maybe: Vec::new(),
+            years: Vec::new(),
+            by_year: false,
             faces: Vec::new(),
             chosen: BTreeSet::new(),
             names: HashMap::new(),
@@ -291,6 +339,8 @@ impl PeopleView {
                         .filter(|(_, face)| people.of(face) == Some(person))
                         .map(|(id, _)| *id)
                         .collect();
+                    self.years = years(scene, person, &self.known);
+                    self.by_year &= self.years.len() > 1;
                     // All of them are checked.
                     self.second &= !self.maybe.is_empty();
                 }
@@ -312,12 +362,15 @@ impl PeopleView {
     /// Back to everyone.
     fn leave(&mut self, second: bool) {
         (self.who, self.second, self.first) = (None, second, 0);
+        self.by_year = false;
+        self.years.clear();
         self.chosen.clear();
         self.faces.clear();
     }
 
     fn cards(&self) -> &[Card] {
         match self.second {
+            _ if self.by_year => &self.years,
             true => &self.unnamed,
             false => &self.named,
         }
@@ -327,14 +380,20 @@ impl PeopleView {
     fn shown(&self) -> &[u32] {
         match (self.who, self.second) {
             (None, _) => &[],
+            _ if self.by_year => &[],
             (Some(Who::Person(_)), true) => &self.maybe,
             (Some(Who::Person(_)), false) => &self.known,
             (Some(_), _) => &self.faces,
         }
     }
 
+    /// Whose faces the tiles show. `None` if they are cards, which lead to something.
+    fn whose(&self) -> Option<Who> {
+        self.who.filter(|_| !self.by_year)
+    }
+
     fn count(&self) -> usize {
-        match self.who {
+        match self.whose() {
             None => self.cards().len(),
             Some(_) => self.shown().len(),
         }
@@ -367,10 +426,12 @@ impl PeopleView {
             Act::Close => self.close(),
             Act::Fetch => return Some(Order::Fetch),
             Act::Back if self.who.is_none() || self.only => self.close(),
+            Act::Back if self.by_year => (self.by_year, self.first) = (false, 0),
             Act::Back => {
                 let unknown = self.who == Some(Who::Unknown);
                 self.leave(unknown);
             }
+            Act::Tab(_) if self.by_year => {}
             Act::Tab(second) => {
                 (self.second, self.first) = (second, 0);
                 self.chosen.clear();
@@ -383,6 +444,16 @@ impl PeopleView {
                 if first < self.count() {
                     self.first = first;
                 }
+            }
+            Act::Tile(index) if self.by_year => {
+                let year = &self.years.get(index)?.name;
+                let text = format!("{} year:{year}", search_for(&name(person?)?));
+                self.close();
+                return Some(Order::Search(text));
+            }
+            Act::Years => {
+                (self.by_year, self.first) = (true, 0);
+                self.chosen.clear();
             }
             Act::Tile(index) if self.who.is_none() => {
                 let card = self.cards().get(index)?;
@@ -473,7 +544,11 @@ impl PeopleView {
                 let name = self.names.get(&person).cloned().unwrap_or_default();
                 let value = scene.snapshot.fields.value(person);
                 let photos = value.map_or(0, |value| value.photos.len());
+                let ends = self.years.first().zip(self.years.last());
                 let note = match self.second {
+                    _ if self.by_year => ends.map_or(String::new(), |(first, last)| {
+                        format!("From {} to {}", first.name, last.name)
+                    }),
                     true => "Choose those that are somebody else, or say yes to all".into(),
                     false => counted(photos, "photo"),
                 };
@@ -488,7 +563,7 @@ impl PeopleView {
                 format!("With a name: {}", self.named.len()),
                 format!("Not named: {}", self.unnamed.len()),
             ]),
-            Some(Who::Person(_)) if !self.maybe.is_empty() => Some([
+            Some(Who::Person(_)) if !self.maybe.is_empty() && !self.by_year => Some([
                 format!("Confirmed: {}", self.known.len()),
                 format!("To check: {}", self.maybe.len()),
             ]),
@@ -506,6 +581,7 @@ impl PeopleView {
         };
         match self.who {
             None => {}
+            _ if self.by_year => {}
             Some(Who::Person(person)) => {
                 let name = self.names.get(&person).cloned().unwrap_or_default();
                 if chosen > 0 {
@@ -532,6 +608,9 @@ impl PeopleView {
                     add(YES, label, true, Act::Yes);
                 } else {
                     add(PHOTOS, format!("Photos of {name}"), true, Act::Photos);
+                    if self.years.len() > 1 {
+                        add(YEARS, "Over the years".into(), false, Act::Years);
+                    }
                     add(RENAME, "Rename…".into(), false, Act::Rename);
                     if self.named.len() > 1 {
                         add(SAME, "Same person as…".into(), false, Act::Same);
@@ -700,7 +779,7 @@ impl PeopleView {
         let count = self.count();
         let faces = &scene.snapshot.photos.faces;
         let people = People::new(&scene.snapshot.fields);
-        let lines = match self.who {
+        let lines = match self.whose() {
             None => LINES * s,
             Some(Who::Photo(_)) => LINES * 0.6 * s,
             Some(_) => 0.0,
@@ -722,7 +801,7 @@ impl PeopleView {
                 size,
                 tall,
             );
-            let (face, name, note) = match self.who {
+            let (face, name, note) = match self.whose() {
                 None => {
                     let card = &self.cards()[index];
                     (
@@ -745,7 +824,7 @@ impl PeopleView {
             };
             let (clicked, reaction) = ui.target(TILES + i as u64, tile);
             let theme = ui.theme;
-            let chosen = self.who.is_some() && face.is_some_and(|id| self.chosen.contains(&id));
+            let chosen = self.whose().is_some() && face.is_some_and(|id| self.chosen.contains(&id));
             let fill = alpha(theme.ink, 0.05 + 0.06 * reaction.max(0.0));
             let line = if chosen { 4.0 * s } else { 0.0 };
             ui.shapes.bordered(tile, 10.0 * s, fill, line, theme.accent);
@@ -785,6 +864,7 @@ impl PeopleView {
             }
         }
         let hint = match (self.who, self.second) {
+            _ if self.by_year => "Press a year to see its photos",
             (None, true) if count == 0 => "Nobody has to be named",
             (None, false) if count == 0 => "Nobody has a name yet",
             (None, true) => "The most frequent ones come first",

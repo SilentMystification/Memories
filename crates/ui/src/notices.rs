@@ -964,7 +964,7 @@ impl Notices {
                 1 => format!("1 new photo fits {name}"),
                 count => format!("{count} new photos fit {name}"),
             };
-            let note = "They are from its days and its devices. Add them to the trip?";
+            let note = "They are from its days and its cameras. Add them to the trip?";
             let topic = Topic::Later(*value);
             self.show(topic, Kind::Info, &title, note.into(), &[LATER.into()]);
             let mut cards = self.cards.iter_mut();
@@ -1831,7 +1831,7 @@ fn draw_card(
                 answer = Some(CameraAnswer::Always);
             }
             let ignore = Rect::new(left + half + gap, low, half, target);
-            if ui.button(card.id + IGNORE, ignore, None, "Ignore device", false) {
+            if ui.button(card.id + IGNORE, ignore, None, "Always ignore", false) {
                 answer = Some(CameraAnswer::Ignore);
             }
             if let Some(answer) = answer {

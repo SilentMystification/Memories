@@ -387,8 +387,7 @@ impl Toolbar<'_> {
             count => format!("{count} photos chosen: what to do…"),
         });
         let search = self.search;
-        let search =
-            search.map(|text| format!("Filtered by: {text}  ·  {}  ·  Show all", self.found));
+        let search = search.map(|text| format!("Search: {text}  ·  {}  ·  Show all", self.found));
         let duplicates = self.duplicates;
         let review = duplicates.filter(|sets| *sets > 0 && CAN_REMOVE);
         let review = review.map(|_| "Remove duplicates…".to_owned());
@@ -562,7 +561,7 @@ impl Toolbar<'_> {
         let gap = 6.0 * s;
         let all = format!("{}  ·  Show all", self.found);
         let wide = ui.text.width(&all, 13.0 * s) + 24.0 * s;
-        let title = "Filtered by:";
+        let title = "Search:";
         let start = line.x + ui.text.width(title, 13.0 * s) + 22.0 * s;
         let terms = split(text);
         let widths: Vec<f32> = terms

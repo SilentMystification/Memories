@@ -90,8 +90,9 @@ pub use memories_catalog::{
 };
 pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE, NO_DEVICE};
 pub use memories_cluster::{
-    calendar, liveliness, tilt, Block, Calendar, Cell, CellKind, Criterion, Group, Layout, Level,
-    Period, Placed, Shape, DRIFT, GROUP_DRIFT, MAX_LEVELS, MOST_CRITERIA, NO_KEY, ROCKING, TILT,
+    calendar, liveliness, tilt, year, Block, Calendar, Cell, CellKind, Criterion, Group, Layout,
+    Level, Period, Placed, Shape, DRIFT, GROUP_DRIFT, MAX_LEVELS, MOST_CRITERIA, NO_KEY, ROCKING,
+    TILT,
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{

@@ -1730,7 +1730,7 @@ impl Panel {
 
 pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
     match criterion {
-        Criterion::Device => "Device",
+        Criterion::Device => "Camera",
         Criterion::Folder => "Folder",
         Criterion::Year => "Year",
         Criterion::Month => "Month",

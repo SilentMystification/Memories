@@ -49,7 +49,7 @@ impl Line {
         match self {
             Self::Taken => "Date taken",
             Self::Place => "Place",
-            Self::Device => "Device",
+            Self::Device => "Camera",
             Self::Lens => "Lens",
             Self::Status => "Status",
             Self::Note => "Note",

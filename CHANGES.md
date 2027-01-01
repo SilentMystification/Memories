@@ -16,6 +16,8 @@ You can now see your photos in a calendar, by year, month, week or day. You can 
 - Animated GIF and WebP files play when you open them.
 - AVIF, JPEG XL, JPEG 2000 and Photoshop files are in the library too.
 - RAW files of Leica, GoPro, Kodak, Minolta, Sigma, Mamiya, Phase One and older Canon cameras are in the library.
+- "Over the years" on the page of a person shows one face for each year. Press a year to see its photos.
+- The menus now use one word for each thing: "set", "category", "camera" and "notification".
 - "Story on the map" shows a trip as a route, with its photos in the order of time.
 - "Clean up…" in the settings lists blurred photos, screenshots, large videos and duplicates. It removes nothing.
 - Memories can suggest the best shot of a burst: the sharpest one without closed eyes. You decide.
@@ -31,7 +33,7 @@ You can now see your photos in a calendar, by year, month, week or day. You can 
 - If another program made an `.xmp` file, the export does not change it. The program asks you what to do later.
 - You can undo the export in the settings.
 - The bar with the months has the buttons Year, Month, Week and Day. They show your photos in a calendar.
-- Each date in the calendar keeps your grouping, for example by device or by location.
+- Each date in the calendar keeps your grouping, for example by camera or by location.
 - Click a month on the bar to go to it in the calendar.
 - Click the active button again to close the calendar.
 - The cloud stays above the bar with the months, so the bar does not hide photos.

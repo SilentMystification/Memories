@@ -142,6 +142,7 @@ pub(crate) fn name_people(kind: PointerKind) {
     test.input(Input::Key(Key::Undo));
     test.until("undone", |t| photos(t, "Ruby") == 4);
     test.rest();
+    years_of_ruby(&mut test, kind);
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert!(!test.there(BACK), "everyone");
@@ -222,6 +223,50 @@ pub(crate) fn name_people(kind: PointerKind) {
     test.input(Input::Up(kind, 7, okay));
     test.rest();
     assert!(!test.viewer.has_question());
+}
+
+/// The page of a person is open, and is so again afterwards. There are four photos.
+fn years_of_ruby(test: &mut Test, kind: PointerKind) {
+    const YEARS: u64 = 1917;
+    const BACK: u64 = 1901;
+    const TILES: u64 = 2000;
+    const PERSON: u64 = 4327;
+    const DAY: i64 = 86_400;
+    let open = |t: &Test| t.there(YEARS);
+    assert!(!open(test), "without dates there are no years");
+    let scene = test.viewer.scene();
+    let photos = scene.snapshot.fields.person("Ruby").unwrap().photos.clone();
+    // 2014, two in 2019, and 2024.
+    for (photo, day) in photos.iter().zip([16_100, 17_950, 17_960, 19_800]) {
+        let taken = memories_engine::Telling::Taken(Some(day * DAY));
+        test.shared.tell(vec![*photo], taken);
+    }
+    test.until("the years", open);
+    test.rest();
+    test.tap_control(kind, YEARS);
+    test.rest();
+    test.picture("years");
+    assert!(test.there(TILES + 2) && !test.there(TILES + 3) && !test.there(YEARS));
+    // Back to all of the faces, and not to everyone.
+    test.tap_control(kind, BACK);
+    test.rest();
+    assert!(test.there(TILES + 3) && test.there(YEARS));
+    test.tap_control(kind, YEARS);
+    test.rest();
+    test.tap_control(kind, TILES + 1);
+    test.until("the photos of 2019", |t| {
+        t.viewer.scene().layout.photos.len() == 2
+    });
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    test.tap_control(kind, LEAVE_SEARCH);
+    test.until("all photos", |t| t.viewer.scene().layout.photos.len() == 6);
+    test.rest();
+    test.tap_control(kind, PERSON);
+    test.rest();
+    test.tap_control(kind, TILES);
+    test.rest();
+    assert!(test.there(YEARS));
 }
 
 /// The one in the middle stands for a burst, until the user chooses another one.

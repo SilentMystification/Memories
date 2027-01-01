@@ -695,19 +695,19 @@ impl Menu {
                 entries.push(Entry::Button(id, label, choice));
             };
             // Names can be long, and are shown where the menu was opened. What the user has
-            // made is a group: "Delete folder" would sound like files.
+            // made is a group.
             let name = &scene.labels[index as usize];
-            add(GROUP, "Show folder".into(), Choice::Group(index));
-            add(SLIDES, "Slideshow of folder".into(), Choice::Slides(index));
+            add(GROUP, "Show set".into(), Choice::Group(index));
+            add(SLIDES, "Slideshow of set".into(), Choice::Slides(index));
             // For fingers in windows too narrow for the button. Beside a photo, the menu
             // is long enough without it.
             if photo.is_none() {
-                let label = "Random photo in folder".into();
+                let label = "Random photo in set".into();
                 add(RANDOM, label, Choice::Random(index));
             }
-            add(SORT, "Sort folder…".into(), Choice::Sort(index));
+            add(SORT, "Sort set…".into(), Choice::Sort(index));
             let choice = Choice::GroupTab(index);
-            let tab = Part(GROUP_TAB, "Folder in new tab".into(), choice);
+            let tab = Part(GROUP_TAB, "Set in new tab".into(), choice);
             entries.push(match windows {
                 true => {
                     let choice = Choice::GroupWindow(index);
@@ -726,17 +726,17 @@ impl Menu {
                 .filter(|other| *other != name.as_str())
                 .collect();
             if others.is_empty() {
-                add(ASSIGN_GROUP, "Add folder to group…".into(), choice);
+                add(ASSIGN_GROUP, "Add set to group…".into(), choice);
             } else {
                 let label = format!("Add to {}", others.join(", "));
                 entries.push(Entry::Halves([
-                    Part(ASSIGN_GROUP, "Add folder to group…".into(), choice),
+                    Part(ASSIGN_GROUP, "Add set to group…".into(), choice),
                     Part(GROUP_AGAIN, label, Choice::AssignGroupAgain(index)),
                 ]));
             }
             // Beside a photo, the menu is long enough without it.
             if photo.is_none() {
-                let label = "Add folder to trip…".into();
+                let label = "Add set to trip…".into();
                 let choice = Choice::GroupToTrip(index);
                 entries.push(Entry::Button(GROUP_TO_TRIP, label, choice));
             }
@@ -757,18 +757,18 @@ impl Menu {
             };
             // A camera has its clock to correct, further down.
             if photo.is_none() && scene.of_device(index).is_none() {
-                let label = "Correct the time of folder…".into();
+                let label = "Correct the time of set…".into();
                 add(GROUP_TIME, label, Choice::CorrectGroupTime(index));
             }
             // Beside a photo, the menu is long enough without it.
             if CAN_EXPORT && photo.is_none() {
                 for (id, format) in (0..).map(|i| EXPORT + i).zip(FORMATS) {
-                    let label = format!("Export folder as {}", format.name());
+                    let label = format!("Export set as {}", format.name());
                     add(id, label, Choice::ExportGroup(index, format));
                 }
             }
             if scene.thing(index).is_some() {
-                let label = "Tags of folder…".into();
+                let label = "Tags of set…".into();
                 add(TAG_GROUP, label, Choice::TagGroup(index));
                 let keywords = scene.keywords_of(index).into_iter().take(MOST_KEYWORDS);
                 for (id, value) in (0..).map(|i| GROUP_KEYWORDS + i).zip(keywords) {
@@ -776,7 +776,7 @@ impl Menu {
                 }
             }
             if let Some(photo) = scene.of_device(index).filter(|_| photo.is_none()) {
-                let label = "Correct the time of folder…".into();
+                let label = "Correct the time of set…".into();
                 add(GROUP_CLOCK, label, Choice::Clock(photo));
             }
             if let Some(value) = own_value(scene, index) {

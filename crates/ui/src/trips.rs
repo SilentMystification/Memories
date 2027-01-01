@@ -709,7 +709,7 @@ impl TripsView {
         let s = ui.scale;
         let (gap, target) = (GAP * s, TARGET * s);
         let mut act = None;
-        let mut y = heading(ui, "Clocks and devices", area);
+        let mut y = heading(ui, "Clocks and cameras", area);
         let devices = &self.about.devices;
         let located = devices.iter().filter(|own| own.located > 0).count();
         for (i, own) in devices.iter().enumerate() {

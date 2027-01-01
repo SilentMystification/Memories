@@ -1894,7 +1894,7 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
     };
     name.unwrap_or_else(|| {
         match criterion {
-            Criterion::Device => "Unknown device",
+            Criterion::Device => "Unknown camera",
             Criterion::Folder => "Unknown folder",
             Criterion::Location(_) => "Unknown place",
             Criterion::Trip => "Not on a trip",
