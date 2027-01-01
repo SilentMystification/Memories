@@ -256,7 +256,9 @@ pub(crate) fn write_all(library: &Path, files: &[(PathBuf, i64)]) -> TimesWritte
 
 fn write(library: &Path, path: &Path, taken: i64) -> io::Result<Done> {
     let jpeg = path.extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")
+        ["jpg", "jpeg", "jpe", "jfif"]
+            .iter()
+            .any(|jpeg| extension.eq_ignore_ascii_case(jpeg))
     });
     let info = fs::symlink_metadata(path)?;
     if !info.is_file() {

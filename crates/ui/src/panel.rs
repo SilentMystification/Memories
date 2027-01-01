@@ -242,6 +242,7 @@ const PEOPLE: Id = crate::widgets::Id(1768);
 const LIMIT: Id = crate::widgets::Id(4340);
 const OLD_DATES: Id = crate::widgets::Id(4345);
 const SIDE_FILES: Id = crate::widgets::Id(4346);
+const DOCUMENTS: Id = crate::widgets::Id(4349);
 const UNDO_SIDE_FILES: Id = crate::widgets::Id(4347);
 const FACE_MODEL: Id = crate::widgets::Id(1769);
 const FORGET_FACES: Id = crate::widgets::Id(1662);
@@ -1367,6 +1368,15 @@ impl Panel {
                     ui.label(shared.ignored, left, y + 10.0 * s, width, 12.0, 0.7);
                     y += 28.0 * s;
                 }
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let note = "Each one as a picture of its first page";
+                let on = preferences.documents;
+                if ui.toggle(DOCUMENTS, toggle, "PDF Files Among Photos", note, on) {
+                    let mut new = preferences.clone();
+                    new.documents = !on;
+                    change = Some(Change::Preferences(new.into()));
+                }
+                y += toggle.h + gap;
                 let half = (width - gap) / 2.0;
                 let add = Rect::new(left, y, half, target);
                 if ui.button(ADD_FOLDER, add, Some(Icon::AddFolder), "Add folder", false) {

@@ -77,7 +77,8 @@ const KINDS: &[&str] = &[
     "PEF", "RAF", "RAW", "RW2", "SRW", "RWL", "GPR", "SR2", "SRF", "KDC", "DCR", "MEF", "FFF",
     "IIQ", "MOS", "MRW", "CRW", "X3F", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS", "MKV", "WEBM",
     "WMV", "MPG", "VOB", "MOD", "TOD", "FLV", "OGV", "DV", "INSV", "TIF", "WEBP", "GIF", "BMP",
-    "TGA", "ICO", "PNM", "QOI", "DDS", "HDR", "EXR", "FF", "AVIF", "JXL", "JP2", "PSD",
+    "TGA", "ICO", "PNM", "QOI", "DDS", "HDR", "EXR", "FF", "AVIF", "JXL", "JP2", "PSD", "SVG",
+    "PDF",
 ];
 
 /// Those of them that are what the sensor saw.
@@ -126,6 +127,7 @@ impl Kind {
             ("HIF", "HEIC"),
             ("TIFF", "TIF"),
             ("JPE", "JPG"),
+            ("SVGZ", "SVG"),
             ("ASF", "WMV"),
             ("MPEG", "MPG"),
             ("M2V", "MPG"),

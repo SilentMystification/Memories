@@ -61,6 +61,8 @@ image-webp = "0.2"
 # Only for old and rare types. Others have decoders of their own.
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "ff", "hdr", "ico", "pnm", "qoi", "tga"] }
 tiff = "0.11"
+resvg = { version = "0.51", default-features = false, features = ["raster-images", "svgz", "system-fonts", "text"] }
+hayro = "0.10"
 # Without its parts in assembler, for which each computer that builds needs another program.
 re_rav1d = { version = "0.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 jxl-oxide = { version = "0.12", default-features = false }

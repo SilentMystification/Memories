@@ -36,7 +36,7 @@ pub fn read<R: Read + Seek>(file: &mut Source<R>) -> Option<Info> {
                 let length = (length / 10_000).saturating_sub(before);
                 out.duration = length.min(u32::MAX.into()) as u32;
                 let seconds = (made / 10_000_000) as i64 - START;
-                out.taken = Some(Taken::World(seconds)).filter(|_| seconds > 0);
+                out.taken = (seconds > 0).then_some(Taken::World(seconds));
             }
             STREAM if at(object, 24) == Some(VIDEO) && out.width == 0 => {
                 // After two identifiers and five numbers.

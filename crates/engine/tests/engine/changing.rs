@@ -444,3 +444,31 @@ fn files_that_cannot_be_shown_are_told_once() {
     ui.until("again", |ui| !ui.ignored.is_empty());
     assert!(ui.ignored.iter().all(|(all, new)| all.len() == 1 && !new));
 }
+
+#[test]
+fn documents_are_photos_only_if_the_user_wants_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("a.jpg"), 1, 1);
+    let data = include_bytes!("../../../codec/tests/data/simple.pdf");
+    fs::write(photos.join("b.pdf"), data).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(1);
+    ui.until("told", |ui| ui.ignored.last().is_some_and(|told| told.1));
+    assert_eq!(ui.ignored.last().unwrap().0, [("PDF".to_owned(), 1)].into());
+
+    let mut new = ui.preferences.clone().unwrap();
+    new.documents = true;
+    ui.engine.set_preferences(new.clone());
+    ui.until_imported(2);
+    // It stays when new ones are not wanted any more.
+    new.documents = false;
+    ui.engine.set_preferences(new);
+    fs::write(photos.join("c.pdf"), data).unwrap();
+    ui.ignored.clear();
+    ui.engine.rescan();
+    ui.until("told again", |ui| !ui.ignored.is_empty());
+    ui.until_imported(2);
+    assert_eq!(ui.ignored.last().unwrap().0, [("PDF".to_owned(), 1)].into());
+}

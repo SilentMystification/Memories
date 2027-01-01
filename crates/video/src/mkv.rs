@@ -97,7 +97,7 @@ fn about(data: &[u8], out: &mut Info) {
         0x4489 => duration = float(data),
         0x4461 => {
             let seconds = number(data) as i64 / 1_000_000_000;
-            out.taken = Some(Taken::World(seconds + START)).filter(|_| seconds > 0);
+            out.taken = (seconds > 0).then_some(Taken::World(seconds + START));
         }
         _ => {}
     });

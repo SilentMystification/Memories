@@ -236,6 +236,8 @@ pub struct Preferences {
     pub people: bool,
     /// Reads the text in all photos, on this computer. Off until the user wants it.
     pub texts: bool,
+    /// PDF files are among the photos, each as its first page.
+    pub documents: bool,
     /// Looks at what all photos show, to search for it, on this computer. Off until the user
     /// wants it.
     pub looks: bool,
@@ -419,6 +421,7 @@ impl Default for Preferences {
             track: Track::Release,
             people: false,
             texts: false,
+            documents: false,
             looks: false,
             look_model: LOOK_MODELS[0].id.into(),
             face_model: FACE_MODELS[0].id.into(),

@@ -80,6 +80,7 @@ const SETTINGS: &[Setting] = &[
     }),
     flag!("recognize_people", people),
     flag!("read_text", texts),
+    flag!("show_documents", documents),
     flag!("search_content", looks),
     flag!("still", still),
     flag!("motion", motion),

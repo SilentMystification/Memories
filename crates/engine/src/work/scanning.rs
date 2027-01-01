@@ -6,7 +6,7 @@ impl Context {
     pub(super) fn scan(
         &self,
         folder: FolderId,
-        chosen: (bool, Batch),
+        chosen: ([bool; 2], Batch),
         cancelled: &dyn Fn() -> bool,
     ) {
         let result = self.try_scan(folder, chosen, cancelled);
@@ -22,23 +22,39 @@ impl Context {
         self.done(Command::Scanned { folder, files });
     }
 
-    /// `chosen` if the user has just said that this is the folder.
+    /// `chosen` if the user has just said that this is the folder. `documents` if PDF files
+    /// belong to the photos.
     pub(super) fn try_scan(
         &self,
         folder: FolderId,
-        (chosen, batch): (bool, Batch),
+        ([chosen, documents], batch): ([bool; 2], Batch),
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<FoundFile>, Error> {
         let snapshot = self.catalog.snapshot();
         let mut entry = snapshot.folder(folder).ok_or(Error::NotFound)?.clone();
         let known = self.catalog.files(folder)?;
+        let pages: HashSet<&str> = known.iter().map(|file| &file.path[..]).collect();
         let album = self.album.as_ref().filter(|a| a.root() == entry.path);
         let listed = album.map(|album| album.list().unwrap_or_default());
-        let look = |entry: &Folder| match &entry.only {
-            Some(names) => scan_files(&entry.path, names, cancelled),
-            None => scan_counting(&entry.path, cancelled, &|count| {
-                self.found.fetch_add(count, Relaxed);
-            }),
+        let look = |entry: &Folder| {
+            let mut found = match &entry.only {
+                Some(names) => scan_files(&entry.path, names, cancelled),
+                None => scan_counting(&entry.path, cancelled, &|count| {
+                    self.found.fetch_add(count, Relaxed);
+                }),
+            };
+            // Without the setting, those that are in the library stay there.
+            let (ours, others): (Vec<_>, Vec<_>) = std::mem::take(&mut found.documents)
+                .into_iter()
+                .partition(|file| documents || pages.contains(&file.path[..]));
+            if !others.is_empty() && entry.only.is_none() {
+                found.ignored.insert("PDF".into(), others.len());
+            }
+            if !ours.is_empty() {
+                found.files.extend(ours);
+                found.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            }
+            found
         };
         let mut found = match &listed {
             Some(photos) => album_scan(photos),

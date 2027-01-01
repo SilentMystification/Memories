@@ -2026,6 +2026,7 @@ impl Coordinator {
         let texts = old.texts != now.texts;
         let looks = (old.looks, &old.look_model) != (now.looks, &now.look_model);
         let cards = old.spared_gpus != now.spared_gpus;
+        let documents = old.documents != now.documents;
         let (people, reads) = (now.people, now.texts);
         memories_nets::limit_cards(now.card_limit);
         self.most_looking = looking(self.cores, now.processor_limit);
@@ -2050,14 +2051,17 @@ impl Coordinator {
         if !self.in_memory {
             FirstLook::keep(&self.data, new);
         }
-        if old.criteria != new.criteria
+        let changed = old.criteria != new.criteria
             || old.spacing != new.spacing
             || old.grid != new.grid
             || old.calendar != new.calendar
             || old.bursts != new.bursts
-            || old.settings.max_thumb != new.settings.max_thumb
-        {
+            || old.settings.max_thumb != new.settings.max_thumb;
+        if changed {
             self.changed_by_user();
+        }
+        if documents {
+            self.rescan();
         }
     }
 

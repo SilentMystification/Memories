@@ -74,7 +74,11 @@ impl Context {
             };
             self.begins(&path);
             let ending = path.extension().unwrap_or_default().to_ascii_lowercase();
-            if (ending == "jpg" || ending == "jpeg") && known.edit(photo).is_none() {
+            if ["jpg", "jpeg", "jpe", "jfif"]
+                .iter()
+                .any(|jpeg| ending == *jpeg)
+                && known.edit(photo).is_none()
+            {
                 own.push(path);
                 continue;
             }

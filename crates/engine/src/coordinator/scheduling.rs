@@ -24,7 +24,11 @@ impl Coordinator {
             let batch = self.batch_of(folder);
             let chosen = self.chosen.contains(&folder);
             if self
-                .submit(Work::Scan(folder, chosen, batch), Priority::Import, 0)
+                .submit(
+                    Work::Scan(folder, [chosen, self.preferences.documents], batch),
+                    Priority::Import,
+                    0,
+                )
                 .is_some()
             {
                 self.scanning.insert(folder);

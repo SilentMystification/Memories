@@ -198,3 +198,17 @@ fn only_real_files_are_photos() {
     names.sort_unstable();
     assert_eq!(names, ["a.jpg", "link.jpg"]);
 }
+
+#[test]
+fn only_files_of_camcorders_are_videos_of_their_type() {
+    let all = [
+        "MOV001.MOD",
+        "mov00a.mod",
+        "go.mod",
+        "Song.MOD",
+        ".mod",
+        "é.mod",
+    ];
+    let found = all.map(memories_ingest::is_photo);
+    assert_eq!(found, [true, true, false, false, false, false]);
+}

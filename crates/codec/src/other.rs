@@ -2,6 +2,7 @@
 //! do.
 
 mod avif;
+mod drawn;
 mod modern;
 mod psd;
 
@@ -23,6 +24,9 @@ pub enum Kind {
     JpegXl,
     Jpeg2000,
     Photoshop,
+    Svg,
+    /// Its first page.
+    Pdf,
     /// Old or rare, such as BMP.
     Rare(ImageFormat),
 }
@@ -57,6 +61,15 @@ pub fn kind<T: BufRead + Seek>(file: &mut T) -> Option<Kind> {
         if is {
             return Some(kind);
         }
+    }
+    if drawn::is_pdf(&head) {
+        return Some(Kind::Pdf);
+    }
+    if head[0] == b'<' || head[0] == 0xEF || head[0].is_ascii_whitespace() || head[0] == 0x1F {
+        let mut start = Vec::new();
+        file.by_ref().take(4096).read_to_end(&mut start).ok()?;
+        file.seek(SeekFrom::Start(0)).ok()?;
+        return drawn::is_svg(&start).then_some(Kind::Svg);
     }
     if !head.starts_with(b"II*\0") && !head.starts_with(b"MM\0*") {
         return rare(&head, file).map(Kind::Rare);
@@ -159,6 +172,8 @@ pub fn size<T: BufRead + Seek>(kind: Kind, mut file: T) -> Option<(u32, u32)> {
             Some((decoder.width().into(), decoder.height().into()))
         }
         Kind::Avif => avif::size(&whole(file)?),
+        Kind::Svg => drawn::size_of_svg(&whole(file)?),
+        Kind::Pdf => drawn::size_of_pdf(&whole(file)?),
         Kind::JpegXl => modern::size_of_jxl(&whole(file)?),
         Kind::Jpeg2000 => modern::size_of_jp2(&whole(file)?),
         Kind::Photoshop => {
@@ -188,7 +203,7 @@ pub(crate) fn icc(file: &[u8]) -> Option<Vec<u8>> {
         Kind::JpegXl => modern::icc_of_jxl(file),
         Kind::Jpeg2000 => modern::icc_of_jp2(file),
         Kind::Photoshop => psd::resource(file, 1039).map(<[u8]>::to_vec),
-        Kind::Gif | Kind::Rare(_) => None,
+        Kind::Gif | Kind::Svg | Kind::Pdf | Kind::Rare(_) => None,
     }
 }
 
@@ -209,6 +224,8 @@ pub(crate) fn decode(kind: Kind, file: &[u8]) -> Result<Image, Error> {
         }
         Kind::Gif => decode_gif(file),
         Kind::Avif => avif::decode(file),
+        Kind::Svg => drawn::decode_svg(file),
+        Kind::Pdf => drawn::decode_pdf(file),
         Kind::JpegXl => modern::decode_jxl(file),
         Kind::Jpeg2000 => modern::decode_jp2(file),
         Kind::Photoshop => psd::decode(file),
@@ -435,6 +452,28 @@ mod tests {
         is_the_picture(include_bytes!("../tests/data/simple.jp2"), COLORS, 1);
         is_the_picture(include_bytes!("../tests/data/simple.psd"), COLORS, 0);
         is_the_picture(include_bytes!("../tests/data/simple.psb"), COLORS, 0);
+    }
+
+    /// Both have the picture of the other files. The one in SVG also names a file, which is
+    /// not opened.
+    #[test]
+    fn drawings_are_as_large_as_a_screen() {
+        let svg = include_bytes!("../tests/data/simple.svg");
+        let pdf = include_bytes!("../tests/data/simple.pdf");
+        for file in [&svg[..], pdf] {
+            assert_eq!(dimensions(file), Some((3000, 1800)));
+            let image = image::decode(file).unwrap();
+            assert_eq!((image.width, image.height), (3000, 1800));
+            for (i, color) in COLORS.into_iter().enumerate() {
+                let at = ((450 + i / 2 * 900) * 3000 + 750 + i % 2 * 1500) * 3;
+                let found = &image.rgb[at..at + 3];
+                let near = found.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 1);
+                assert!(near, "{i}: {found:?}");
+            }
+            for end in (0..file.len()).step_by(7) {
+                let _ = image::decode(&file[..end]);
+            }
+        }
     }
 
     #[test]

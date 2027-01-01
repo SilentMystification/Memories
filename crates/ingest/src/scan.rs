@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 const PHOTOS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "mpo", "png", "heic", "heif", "hif", "tif", "tiff", "webp",
     "gif", "bmp", "dib", "tga", "ico", "pnm", "ppm", "pgm", "pbm", "qoi", "dds", "hdr", "exr",
-    "ff", "avif", "jxl", "jp2", "j2k", "psd", "psb",
+    "ff", "avif", "jxl", "jp2", "j2k", "psd", "psb", "svg", "svgz",
 ];
 const RAW: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "dng", "erf", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
@@ -24,8 +24,8 @@ const VIDEOS: &[&str] = &[
 
 /// Other names of pictures and videos, which cannot be shown. The user is told about them.
 const UNKNOWN: &[&str] = &[
-    "svg", "svgz", "pdf", "pcx", "xcf", "kra", "jxr", "wdp", "hdp", "pct", "pict", "sgi", "cap",
-    "rwz", "bay", "j6i", "k25", "rm", "rmvb", "divx", "mxf", "r3d", "braw", "f4v", "ogm",
+    "pcx", "xcf", "kra", "jxr", "wdp", "hdp", "pct", "pict", "sgi", "cap", "rwz", "bay", "j6i",
+    "k25", "rm", "rmvb", "divx", "mxf", "r3d", "braw", "f4v", "ogm",
 ];
 
 /// A photo file or video on disk, or a RAW file without one. Paths are relative to the folder, with `/`.
@@ -50,6 +50,8 @@ pub struct Scan {
     pub unreadable: Vec<String>,
     /// How many pictures and videos there are of each type that cannot be shown.
     pub ignored: BTreeMap<String, usize>,
+    /// PDF files, which only some people want among their photos.
+    pub documents: Vec<FoundFile>,
 }
 
 /// Opens a file of the user for reading. Anything else with the name of a photo is refused: a
@@ -64,7 +66,14 @@ pub fn open(path: &Path) -> std::io::Result<std::fs::File> {
 /// Whether the name is that of a video.
 pub fn is_video(name: &str) -> bool {
     let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    extension.is_some_and(|e| VIDEOS.contains(&&*e))
+    extension.is_some_and(|e| VIDEOS.contains(&&*e)) && !is_music(name)
+}
+
+/// Camcorders number their files of the type `mod`. Others are music, or for programmers.
+fn is_music(name: &str) -> bool {
+    let is_mod = name.len() >= 4 && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b".mod");
+    let mut end = name.bytes().rev().skip(4).take(3);
+    is_mod && !end.any(|b| b.is_ascii_digit())
 }
 
 /// Whether the name is that of a photo, RAW file or video.
@@ -91,6 +100,7 @@ pub fn scan_files(root: &Path, names: &[String], cancelled: &dyn Fn() -> bool) -
     let mut out = list(root, false, cancelled, &|_| {});
     // The others in the folder do not belong to the library.
     out.ignored.clear();
+    out.documents.clear();
     let names: HashSet<&String> = names.iter().collect();
     out.files.retain(|file| {
         let raw = file.raw.as_ref().map(|raw| &raw.path);
@@ -113,7 +123,7 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
         };
         let mut photos = Vec::new();
         let mut raw: HashMap<String, Vec<RawFile>> = HashMap::new();
-        let mut videos = Vec::new();
+        let (mut videos, mut documents) = (Vec::new(), Vec::new());
         for entry in entries {
             let Ok(entry) = entry else {
                 out.unreadable.push(directory);
@@ -147,11 +157,11 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
             let extension = extension.to_ascii_lowercase();
             let is_raw = RAW.contains(&extension.as_str());
             let is_video = VIDEOS.contains(&extension.as_str());
-            // Camcorders number them. Others are music, or for programmers.
-            if extension == "mod" && !stem.bytes().rev().take(3).any(|b| b.is_ascii_digit()) {
+            if is_music(&path) {
                 continue;
             }
-            if !is_raw && !is_video && !PHOTOS.contains(&extension.as_str()) {
+            let is_document = extension == "pdf";
+            if !is_raw && !is_video && !is_document && !PHOTOS.contains(&extension.as_str()) {
                 if UNKNOWN.contains(&extension.as_str()) {
                     *out.ignored.entry(extension.to_uppercase()).or_default() += 1;
                 }
@@ -171,7 +181,9 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
                 file_size: info.len(),
                 modified: modified(&info),
             };
-            if is_video {
+            if is_document {
+                documents.push(file);
+            } else if is_video {
                 // Never belongs to a photo or RAW file of the same name.
                 videos.push(file);
             } else if is_raw {
@@ -206,6 +218,8 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
         }
         out.files
             .extend(videos.into_iter().map(|file| found(file, None, false)));
+        out.documents
+            .extend(documents.into_iter().map(|file| found(file, None, false)));
         let alone = raw
             .into_values()
             .flatten()

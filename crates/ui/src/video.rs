@@ -377,7 +377,7 @@ impl Screen {
             Opened::Here(player, file) => {
                 // On other systems there is no way to hand it over.
                 let others = cfg!(any(windows, target_os = "macos", target_os = "linux"));
-                self.file = Some(file).filter(|_| others);
+                self.file = others.then_some(file);
                 player.ask(VideoAsk::Volume(self.loudness()));
                 player.carry_with(Boat::fleet(gpu.clone()));
                 self.player = Some(player);

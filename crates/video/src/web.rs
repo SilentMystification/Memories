@@ -64,7 +64,7 @@ pub fn read_ogg<R: Read + Seek>(file: &mut Source<R>) -> Option<Info> {
     let pages = tail.windows(18);
     let pages = pages.filter(|page| page.starts_with(b"OggS") && page[14..] == stream);
     let places = pages.filter_map(|page| at(page, 6).map(u64::from_le_bytes));
-    let last = places.filter(|place| *place != u64::MAX).last();
+    let last = places.rev().find(|place| *place != u64::MAX);
     // The last whole picture, and how many came after it.
     let pictures = last.map_or(0, |last| (last >> shift) + (last & ((1 << shift) - 1)));
     let length = pictures.saturating_mul(1000).saturating_mul(scale);

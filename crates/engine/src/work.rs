@@ -152,7 +152,7 @@ pub(crate) enum Work {
     /// Also into this folder. `true` if the user has asked for it.
     BackUp(Option<PathBuf>, bool),
     /// `true` if the user has just added it.
-    Scan(FolderId, bool, Batch),
+    Scan(FolderId, [bool; 2], Batch),
     Metadata(FolderId, Vec<FoundFile>, Batch),
     /// Lists what has to be done to add these files and folders.
     /// With the process that has begun it, if that was an earlier one.
@@ -572,7 +572,7 @@ impl Context {
                 let stats = sampler.get_or_insert_with(Sampler::new).sample();
                 self.done(Command::Sampled(Box::new(stats)));
             }
-            Work::Scan(folder, chosen, batch) => self.scan(*folder, (*chosen, *batch), &cancelled),
+            Work::Scan(folder, how, batch) => self.scan(*folder, (*how, *batch), &cancelled),
             Work::Metadata(folder, files, batch) => {
                 let _scope = scope("read metadata of files").of(files.len());
                 let result = self.metadata(*folder, files, *batch, &cancelled);
@@ -1455,6 +1455,7 @@ fn album_scan(photos: &[AlbumPhoto]) -> Scan {
     Scan {
         files,
         unreadable: Vec::new(),
+        documents: Vec::new(),
         ignored: Default::default(),
     }
 }
