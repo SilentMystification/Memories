@@ -302,11 +302,14 @@ fn a_moving_picture_plays_over_and_over() {
     test.watch(gif);
     test.until("it plays", |t| t.viewer.video().playing);
     assert_eq!(test.viewer.video().duration, 600);
-    // It begins again without an end.
-    for _ in 0..2 {
-        test.until("the last one", |t| t.viewer.video().position == 500);
-        test.until("the first one", |t| t.viewer.video().position == 0);
-    }
+    // It begins again without an end. A slow computer does not see each picture.
+    let (last, again) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    test.until("the beginning twice", |t| {
+        let now = t.viewer.video().position;
+        again.set(again.get() + (now < last.replace(now)) as u32);
+        again.get() == 2
+    });
+    assert!(!test.viewer.video().ended);
     test.input(Input::Key(Key::Space));
     test.until("it stands", |t| !t.viewer.video().playing);
     test.watch(still);
