@@ -570,6 +570,14 @@ impl Coordinator {
                 let said = crate::side_files::said(&self.scene, photos.as_deref());
                 let _ = self.submit(Work::WriteSideFiles(said, add), Priority::Visible, 0);
             }
+            Command::SecondDisk(folder, files) => {
+                let stop = Arc::new(AtomicBool::new(false));
+                let old = std::mem::replace(&mut self.second_disk, stop.clone());
+                old.store(true, Relaxed);
+                let work = Work::SecondDisk(folder, files, stop);
+                let _ = self.submit(work, Priority::Visible, 0);
+            }
+            Command::StopSecondDisk => self.second_disk.store(true, Relaxed),
             Command::UndoSideFiles => {
                 let _ = self.submit(Work::UndoSideFiles, Priority::Visible, 0);
             }

@@ -179,6 +179,8 @@ pub enum Action {
     ShowKeyboard,
     /// Ask for a folder, then call [`Shared::backup_picked`].
     PickBackupFolder,
+    /// Ask for a folder, then call [`Shared::second_disk_picked`].
+    PickSecondDisk,
     /// Ask for a backup, then call [`Viewer::ask_to_restore`].
     PickBackup,
     /// Opens the folder of a file, with the file marked.

@@ -50,6 +50,8 @@ pub enum Change {
     BackupFolder(bool),
     /// Choose the file of a backup.
     PickBackup,
+    /// Compare the library with a second disk, or stop that.
+    SecondDisk(bool),
     /// Go back to one of those that are listed.
     Restore(usize),
     Rescan,
@@ -211,6 +213,7 @@ const BACKUPS: Id = crate::widgets::Id(1 << 23);
 /// More of them would only be in the way.
 const MOST_BACKUPS: usize = 6;
 /// Four buttons.
+const SECOND_DISK: Id = crate::widgets::Id(4399);
 const BACKUP: Id = crate::widgets::Id(70);
 /// One for each of [`Tab::ALL`].
 const TABS: Id = crate::widgets::Id(80);
@@ -320,6 +323,7 @@ pub struct Shown<'a> {
     pub ignored: &'a str,
     /// `.xmp` files that the program wrote for other programs.
     pub side_files: usize,
+    pub second_disk_busy: bool,
     pub gpu: &'a str,
     /// Empty until they are known.
     pub cards: &'a [Card],
@@ -1609,6 +1613,16 @@ impl Panel {
                     };
                     if ui.button(BACKUP + 2, rect, None, name, false) {
                         change = Some(Change::BackupFolder(second.is_none()));
+                    }
+                    y += target + gap;
+                    let busy = shared.second_disk_busy;
+                    let label = match busy {
+                        true => "Stop the work on the second disk",
+                        false => "Check photos on a second disk…",
+                    };
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(SECOND_DISK, rect, None, label, false) {
+                        change = Some(Change::SecondDisk(!busy));
                     }
                 }
                 y += target + gap;

@@ -269,6 +269,9 @@ pub(crate) enum Command {
     WriteSideFiles(Option<Vec<PhotoId>>, bool),
     /// The user has confirmed it.
     UndoSideFiles,
+    /// Checks it, or copies these files there.
+    SecondDisk(PathBuf, Option<Arc<Vec<crate::Alone>>>),
+    StopSecondDisk,
     /// Pictures and videos in a folder that cannot be shown, by their type.
     Ignored(FolderId, BTreeMap<String, usize>),
     /// A thing and a keyword.
@@ -571,6 +574,8 @@ struct Coordinator {
     converting: [usize; 2],
     planning: Option<Asking>,
     removing: Option<Removing>,
+    /// Ends what is done with a second disk.
+    second_disk: Arc<AtomicBool>,
     /// Photos have got the positions of others in the catalog.
     slots_changed: bool,
     unfinished: Unfinished,
@@ -1009,6 +1014,7 @@ pub(crate) fn run(
         converting: [0; 2],
         planning: None,
         removing: None,
+        second_disk: Default::default(),
         slots_changed: false,
         unfinished: Unfinished::open(&data_dir),
         left_told: Instant::now(),

@@ -495,3 +495,34 @@ fn what_was_said_is_exported_and_files_of_others_are_asked_about_later() {
     test.until("undone", |t| t.shared.side_files == 0);
     assert_eq!(changed(), 0);
 }
+
+#[test]
+fn photos_without_a_copy_are_copied_to_a_second_disk() {
+    const CHECK: u64 = 4399;
+    let Some(mut test) = Test::with_files_and_pixels() else {
+        return;
+    };
+    let second = test.photos.with_file_name("second");
+    let all = || std::fs::read_dir(&test.photos).unwrap().flatten();
+    let count = all().count();
+    std::fs::create_dir_all(&second).unwrap();
+    let one = all().next().unwrap().path();
+    std::fs::copy(&one, second.join("renamed.jpg")).unwrap();
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    test.tap_control(Mouse, CHECK);
+    assert_eq!(test.viewer.take_actions(), [Action::PickSecondDisk]);
+    test.shared.second_disk_picked(second.clone());
+    test.until("what it found", |t| t.viewer.has_popup());
+    // Nothing is copied before the user says so.
+    assert_eq!(std::fs::read_dir(&second).unwrap().count(), 1);
+    test.rest();
+    test.picture("second-disk");
+    test.tap_control(Mouse, 3012);
+    let name = test.photos.file_name().unwrap().to_owned();
+    test.until("the copies", |t| !t.shared.second_disk_busy);
+    let copies = std::fs::read_dir(second.join(name)).unwrap().count();
+    assert_eq!(copies, count - 1);
+    test.shared.second_disk_picked(second);
+    test.until("that all have one", |t| t.viewer.has_popup());
+}

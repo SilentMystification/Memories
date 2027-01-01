@@ -239,6 +239,7 @@ enum Topic {
     Lightroom,
     /// Pictures of several exposures.
     Merge,
+    SecondDisk,
 }
 
 /// What a notice offers besides closing it.
@@ -631,6 +632,22 @@ impl Notices {
     /// The list of the shelf.
     pub fn list(&mut self) -> &mut Scroll {
         &mut self.scroll
+    }
+    /// Photos are compared with a second disk, or copied there. `None` when that has ended.
+    pub fn second_disk(&mut self, copying: bool, done: Option<[usize; 2]>) {
+        let Some([done, all]) = done else {
+            return self.dismiss(Topic::SecondDisk);
+        };
+        let (title, what) = match copying {
+            true => ("Copying to the second disk", "file"),
+            false => ("Checking the second disk", "photo"),
+        };
+        let note = match all {
+            0 => "Listing its files".to_owned(),
+            _ => format!("{done} of {}", counted(all, what)),
+        };
+        let share = (all > 0).then(|| done as f32 / all as f32);
+        self.working(Topic::SecondDisk, title, note, share);
     }
 
     /// Something goes on, until [`Notices::done`] or [`Notices::dismiss`].

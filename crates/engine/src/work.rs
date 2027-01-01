@@ -23,6 +23,7 @@ use crate::reading::{self, Desk, OpenReader};
 use crate::review::{self, Records, Removal, Step};
 use crate::scene::{self, Built, Request};
 use crate::search;
+use crate::second_disk::{Checked, SecondDisk};
 use crate::stats::Sampler;
 use crate::stereo;
 use crate::things::{place_keys, spots, Facts, Searches};
@@ -255,6 +256,8 @@ pub(crate) enum Work {
     /// `true` if files of other programs are added to.
     WriteSideFiles(Vec<(PhotoId, memories_ingest::Said)>, bool),
     UndoSideFiles,
+    /// See [`Command::SecondDisk`]. The last one ends it.
+    SecondDisk(PathBuf, Option<Arc<Vec<crate::Alone>>>, Arc<AtomicBool>),
     /// Reads the first of these files that has pictures for both eyes.
     Stereo(Vec<PhotoId>),
     OpenVideo(PhotoId),
@@ -315,6 +318,7 @@ impl Work {
             Work::RestoreTimes => "put old dates back",
             Work::WriteSideFiles(..) => "write .xmp files",
             Work::UndoSideFiles => "undo .xmp files",
+            Work::SecondDisk(..) => "look at a second disk",
             Work::Stereo(_) => "3D",
             Work::OpenVideo(_) => "open a video",
             Work::Files(..) => "look for the files of photos",
@@ -1186,6 +1190,36 @@ impl Context {
                 self.event(Event::SideFiles(done));
                 let kept = crate::side_files::kept(&self.library);
                 self.event(Event::SideFilesKept(kept));
+            }
+            Work::SecondDisk(folder, files, stop) => {
+                let stop = || stop.load(Relaxed) || cancelled();
+                let tell = |how| self.event(Event::SecondDisk(how));
+                let result = match files {
+                    Some(files) => {
+                        let on = |done| tell(SecondDisk::Copying(done));
+                        SecondDisk::Copied(crate::second_disk::copy(folder, files, &stop, &on))
+                    }
+                    None => {
+                        let folders = self.catalog.snapshot().folders.clone();
+                        let all = folders.iter().filter(|own| own.enabled).filter_map(|own| {
+                            Some((own.clone(), self.catalog.files(own.id).ok()?))
+                        });
+                        let all: Vec<_> = all.collect();
+                        let on = |done| tell(SecondDisk::Checking(done));
+                        let found = crate::second_disk::check(folder, &all, &stop, &on);
+                        let own = volume_of(&(self.volumes)(), folder).map(|own| own.id);
+                        let same = |(other, _): &(memories_catalog::Folder, _)| {
+                            other.volume.as_ref().map(|other| &other.id) == own.as_ref()
+                        };
+                        SecondDisk::Checked(Checked {
+                            same_disk: own.is_some() && all.iter().any(same),
+                            ..found
+                        })
+                    }
+                };
+                // What was copied before counts.
+                let ended = matches!(result, SecondDisk::Checked(_)) && stop();
+                tell(if ended { SecondDisk::Stopped } else { result });
             }
             Work::UndoSideFiles => {
                 let done = crate::side_files::undo(&self.library);

@@ -630,8 +630,66 @@ fn bring_files(shot: &Shot, remove: bool, every: bool) -> io::Result<(bool, Vec<
     Ok((new, targets))
 }
 
+/// What other programs keep beside a photo: "a.xmp" and "a.jpg.xmp" of "a.jpg".
+pub(crate) fn companions(photo: &Path) -> Vec<PathBuf> {
+    let Some(name) = name(photo) else {
+        return Vec::new();
+    };
+    let names = [stem(name), name].into_iter().flat_map(|name| {
+        let both = move |end: &str| {
+            [
+                format!("{name}.{end}"),
+                format!("{name}.{}", end.to_uppercase()),
+            ]
+        };
+        COMPANIONS.into_iter().flat_map(both)
+    });
+    let mut out: Vec<PathBuf> = Vec::new();
+    for path in names.map(|name| photo.with_file_name(name)) {
+        // Some systems find a file under both names.
+        if path.is_file() && !out.iter().any(|own| is_one_file(own, &path)) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Makes a copy with this name and compares it. If the name is taken by something else, the
+/// copy gets a number. If the same file is there already, nothing happens.
+pub(crate) fn copy_new(file: &Path, target: &Path) -> io::Result<()> {
+    if let Some(folder) = target.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let (stem, end) = match name(target).and_then(|name| name.rsplit_once('.')) {
+        Some((stem, end)) => (stem.to_owned(), format!(".{end}")),
+        None => (name(target).unwrap_or("photo").to_owned(), String::new()),
+    };
+    for number in 1..10_000 {
+        let target = match number {
+            1 => target.to_owned(),
+            n => target.with_file_name(format!("{stem}_{n}{end}")),
+        };
+        match target.symlink_metadata() {
+            Ok(info) if info.is_file() && same(file, &target)? => return Ok(()),
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                match place_as(file, &target, [false, true]) {
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                    result => return result,
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
 /// Gives the file a second name, or makes a copy. Never replaces anything.
 fn place(file: &Path, target: &Path, linked: bool) -> io::Result<()> {
+    place_as(file, target, [linked, linked])
+}
+
+fn place_as(file: &Path, target: &Path, [linked, check]: [bool; 2]) -> io::Result<()> {
     // On the same drive, moving is only a change of names.
     if linked {
         match fs::hard_link(file, target) {
@@ -646,7 +704,7 @@ fn place(file: &Path, target: &Path, linked: bool) -> io::Result<()> {
     // while it is incomplete.
     let part = format!(".memories-{}-{number}.part", std::process::id());
     let part = target.with_file_name(part);
-    let result = copy(file, &part, linked).and_then(|()| name_copy(&part, target));
+    let result = copy(file, &part, check).and_then(|()| name_copy(&part, target));
     if result.is_err() {
         let _ = fs::remove_file(&part);
     }

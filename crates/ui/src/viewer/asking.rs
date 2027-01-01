@@ -4,6 +4,7 @@ use super::*;
 use crate::filter::Filter;
 use crate::importing::{Importing, Source};
 use crate::metadata::{Line, Metadata};
+use crate::overlay::bytes;
 use memories_engine::{Bring, Camera, PEOPLE_FIELD};
 
 impl Viewer {
@@ -725,6 +726,11 @@ impl Viewer {
             Answer::WriteTimes(photos) => shared.engine.write_times(photos),
             Answer::RestoreTimes => shared.engine.restore_times(),
             Answer::WriteSideFiles(photos, add) => shared.engine.write_side_files(photos, add),
+            Answer::CopyToSecondDisk(folder, files) => {
+                shared.second_disk_busy = true;
+                shared.engine.copy_to_second_disk(folder, files);
+            }
+            Answer::ShowPhotos(photos) => self.show_photos(shared, &photos),
             Answer::UndoSideFiles => shared.engine.undo_side_files(),
             Answer::Note(photos, text) => shared.engine.note(photos, text),
             Answer::ResetClock(device) => shared.engine.reset_clock(device),
@@ -1158,6 +1164,62 @@ impl Viewer {
             )
             .text("It keeps a copy of each old file. You can undo this in the settings")
             .button("Add to them", Answer::WriteSideFiles(Some(photos), true));
+        self.ask(shared, ask);
+    }
+    /// Once nothing else is asked: which photos have no copy on the second disk.
+    pub(super) fn tell_of_second_disk(&mut self, shared: &mut Shared) {
+        if shared.second_disk.is_none() || !self.is_main() || self.has_popup() {
+            return;
+        }
+        let Some(found) = shared.second_disk.take() else {
+            return;
+        };
+        self.panel.side.drawer.open = false;
+        let alone = found.alone.len();
+        let title = match (alone, found.photos) {
+            (_, 0) => "There was nothing to compare".to_owned(),
+            (0, _) if found.away > 0 => "All photos that are here have a copy".to_owned(),
+            (0, _) => "All photos have a copy".to_owned(),
+            (1, _) => "1 photo has no copy".to_owned(),
+            _ => format!("{alone} photos have no copy"),
+        };
+        let mut ask = Ask::new(&title, "Close").text(format!(
+            "Memories looked for {} in {}",
+            counted(found.photos, "photo"),
+            found.folder.display()
+        ));
+        if found.away > 0 {
+            ask = ask.text(format!(
+                "{} could not be compared and has no copy there. The disk is not connected, or \
+                 the file is gone",
+                counted(found.away, "photo")
+            ));
+        }
+        if found.there > 0 {
+            ask = ask.text(format!(
+                "Photos of the library that are in this folder themselves: {}. Memories did not \
+                 look for a copy of them",
+                found.there
+            ));
+        }
+        if found.same_disk {
+            ask = ask.text(
+                "Careful: this folder is on a disk that also has photos of the library. If the \
+                 disk breaks, you lose both",
+            );
+        }
+        if alone > 0 {
+            ask = ask
+                .text(format!(
+                    "To copy them, the second disk needs {}. Memories replaces nothing there",
+                    bytes(found.bytes)
+                ))
+                .button("Show them", Answer::ShowPhotos(found.alone))
+                .button(
+                    "Copy them",
+                    Answer::CopyToSecondDisk(found.folder, found.files),
+                );
+        }
         self.ask(shared, ask);
     }
 

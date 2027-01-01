@@ -53,6 +53,7 @@ enum UserEvent {
     Library(PathBuf),
     /// Another folder for backups.
     BackupFolder(PathBuf),
+    SecondDisk(PathBuf),
     /// A folder for exports, and what to export into it.
     ExportFolder(Option<(Vec<PhotoId>, ExportFormat)>, PathBuf),
     /// A backup to go back to, if the user is sure.
@@ -777,6 +778,12 @@ impl App {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {
                         let _ = proxy.send_event(UserEvent::BackupFolder(path));
+                    });
+                }
+                Action::PickSecondDisk => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_folder(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::SecondDisk(path));
                     });
                 }
                 Action::PickExportFolder(what) => {
@@ -1816,6 +1823,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Library(path) => running.shared.library_picked(path),
             UserEvent::ExportFolder(what, path) => running.shared.export_picked(what, path),
+            UserEvent::SecondDisk(path) => running.shared.second_disk_picked(path),
             UserEvent::BackupFolder(path) => running.shared.backup_picked(Some(path)),
             UserEvent::Backup(window, path) => {
                 if let Some(open) = running.window(window) {

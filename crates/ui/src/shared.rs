@@ -2,6 +2,7 @@
 //! settings.
 
 use crate::atlas::World;
+use crate::counted::counted;
 use crate::notices::Offer;
 use crate::notices::{Activity, CameraAnswer, Notice, Notices, SystemNotice};
 use crate::overlay::Overlay;
@@ -15,8 +16,8 @@ use crate::theme::{by_name, Theme};
 use crate::viewer::{Action, Viewer};
 use memories_engine::{
     fields, Backup, Bring, Camera, CameraRule, Card, Edit, Engine, Event, ExportFormat, Folder,
-    FolderId, Lightroom, PhotoId, Preferences, Progress, Scene, Shortage, SlidesPlace, Source,
-    Spread, View, ViewId, Want, MAIN_VIEW,
+    FolderId, Lightroom, PhotoId, Preferences, Progress, Scene, SecondDisk, Shortage, SlidesPlace,
+    Source, Spread, View, ViewId, Want, MAIN_VIEW,
 };
 use memories_engine::{FaceModelNews, PeopleGuess, Update};
 use memories_gpu::{wgpu, Gpu};
@@ -58,6 +59,10 @@ pub struct Shared {
     pub side_files: usize,
     /// Photos with an `.xmp` file of another program, until the user was asked about them.
     pub(crate) others_files: Vec<PhotoId>,
+    /// A second disk is compared or copied to.
+    pub second_disk_busy: bool,
+    /// What was found there. The user is told once nothing else is asked.
+    pub(crate) second_disk: Option<memories_engine::Checked>,
     pub(crate) gpu: Gpu,
     pub(crate) engine: Engine,
     pub(crate) renderer: Renderer,
@@ -242,6 +247,8 @@ impl Shared {
             ignored: String::new(),
             side_files: 0,
             others_files: Vec::new(),
+            second_disk_busy: false,
+            second_disk: None,
             text_model: None,
             look_model: None,
             people: Arc::default(),
@@ -776,6 +783,40 @@ impl Shared {
         self.overlay.set(on);
         self.engine.watch_stats(on && !self.hidden);
     }
+    /// The user has picked the folder on another disk where copies of the photos should be.
+    pub fn second_disk_picked(&mut self, folder: PathBuf) {
+        self.second_disk_busy = true;
+        self.engine.check_second_disk(folder);
+    }
+
+    fn second_disk_news(&mut self, how: SecondDisk) {
+        self.second_disk_busy = matches!(how, SecondDisk::Checking(_) | SecondDisk::Copying(_));
+        let (copying, done) = match &how {
+            SecondDisk::Checking(done) => (false, Some(*done)),
+            SecondDisk::Copying(done) => (true, Some(*done)),
+            _ => (false, None),
+        };
+        self.notices.second_disk(copying, done);
+        match how {
+            SecondDisk::Checked(found) => match &found.error {
+                Some(error) => self
+                    .notices
+                    .critical(&format!("The second disk could not be read: {error}")),
+                None => self.second_disk = Some(found),
+            },
+            SecondDisk::Copied(done) => {
+                let copied = format!("{} copied to the second disk", counted(done.files, "file"));
+                match done.error {
+                    None => self.notices.confirm(&copied),
+                    Some(error) => self.notices.critical(&format!(
+                        "{copied}. {} could not be copied. {error}",
+                        counted(done.failed, "file")
+                    )),
+                }
+            }
+            _ => {}
+        }
+    }
 
     /// The user has picked another folder that gets the backups too, or none. The first one
     /// is made at once.
@@ -956,6 +997,7 @@ impl Shared {
                     }
                 }
                 Event::SideFilesKept(count) => self.side_files = count,
+                Event::SecondDisk(how) => self.second_disk_news(how),
                 Event::OldDates { jpeg, beside } => self.old_dates = [jpeg, beside],
                 Event::Damaged(count) => self.notices.damaged(count),
                 Event::Scene(id, scene) => {

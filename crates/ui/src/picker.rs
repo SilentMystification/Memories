@@ -229,6 +229,9 @@ pub enum Answer {
     /// The same for `.xmp` files of these photos, or all. `true` also adds to those of others.
     WriteSideFiles(Option<Vec<PhotoId>>, bool),
     UndoSideFiles,
+    /// Copies them into this folder.
+    CopyToSecondDisk(PathBuf, Arc<Vec<memories_engine::Alone>>),
+    ShowPhotos(Vec<PhotoId>),
     Note(Vec<PhotoId>, String),
     /// Puts a group into the one with this name, or takes it out.
     Nest(u32, Option<String>),

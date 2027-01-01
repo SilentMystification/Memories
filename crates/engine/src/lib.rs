@@ -43,6 +43,7 @@ mod reading;
 mod review;
 mod scene;
 mod search;
+mod second_disk;
 mod side_files;
 mod stats;
 mod stereo;
@@ -124,6 +125,7 @@ pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::import_label;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::Example;
+pub use second_disk::{Alone, Checked, Copied, SecondDisk};
 pub use side_files::{SideFiles, SideFilesUndone};
 pub use write_times::{TimesRestored, TimesWritten};
 
@@ -608,6 +610,8 @@ pub enum Event {
     /// Pictures and videos in the folders that cannot be shown, by their type. `true` if there
     /// are more than the user was told about.
     Ignored(std::collections::BTreeMap<String, usize>, bool),
+    /// How [`Engine::check_second_disk`] and [`Engine::copy_to_second_disk`] go.
+    SecondDisk(SecondDisk),
     /// Answer to [`Engine::write_side_files`].
     SideFiles(SideFiles),
     /// How many `.xmp` files [`Engine::undo_side_files`] is about.
@@ -1354,6 +1358,20 @@ impl Engine {
     /// files get what they do not say yet.
     pub fn write_side_files(&self, photos: Option<Vec<PhotoId>>, add: bool) {
         self.send(Command::WriteSideFiles(photos, add));
+    }
+    /// Looks for a copy of each photo in this folder on another disk. Only one of this and
+    /// [`Self::copy_to_second_disk`] goes on at a time. See [`Event::SecondDisk`].
+    pub fn check_second_disk(&self, folder: PathBuf) {
+        self.send(Command::SecondDisk(folder, None));
+    }
+
+    /// Copies files that [`Self::check_second_disk`] has found there. Nothing is replaced.
+    pub fn copy_to_second_disk(&self, folder: PathBuf, files: Arc<Vec<Alone>>) {
+        self.send(Command::SecondDisk(folder, Some(files)));
+    }
+
+    pub fn stop_second_disk(&self) {
+        self.send(Command::StopSecondDisk);
     }
 
     /// Removes the files that [`Self::write_side_files`] made, and gives those of other
