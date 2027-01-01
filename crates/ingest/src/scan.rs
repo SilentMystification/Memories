@@ -6,21 +6,23 @@ use std::time::UNIX_EPOCH;
 
 /// A file for 3D (`mpo`) is a JPEG for one eye with another one behind it for the other eye.
 /// The first one is shown.
-const PHOTOS: [&str; 11] = [
-    "jpg", "jpeg", "mpo", "png", "heic", "heif", "hif", "tif", "tiff", "webp", "gif",
+const PHOTOS: &[&str] = &[
+    "jpg", "jpeg", "jpe", "jfif", "mpo", "png", "heic", "heif", "hif", "tif", "tiff", "webp",
+    "gif", "bmp", "dib", "tga", "ico", "pnm", "ppm", "pgm", "pbm", "qoi", "dds", "hdr", "exr",
+    "ff",
 ];
-const RAW: [&str; 14] = [
+const RAW: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "dng", "erf", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
     "srw",
 ];
 
-const VIDEOS: [&str; 8] = ["mp4", "m4v", "mov", "3gp", "3g2", "avi", "mts", "m2ts"];
+const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "3gp", "3g2", "avi", "mts", "m2ts"];
 
 /// Other names of pictures and videos, which cannot be shown. The user is told about them.
-const UNKNOWN: [&str; 38] = [
-    "avif", "jxl", "bmp", "jp2", "jfif", "jpe", "psd", "psb", "tga", "exr", "hdr", "x3f", "mrw",
-    "crw", "rwl", "iiq", "gpr", "sr2", "srf", "kdc", "dcr", "mef", "fff", "mos", "mkv", "webm",
-    "wmv", "asf", "mpg", "mpeg", "m2v", "vob", "mod", "tod", "flv", "ogv", "dv", "insv",
+const UNKNOWN: &[&str] = &[
+    "avif", "jxl", "jp2", "j2k", "psd", "psb", "x3f", "mrw", "crw", "rwl", "iiq", "gpr", "sr2",
+    "srf", "kdc", "dcr", "mef", "fff", "mos", "mkv", "webm", "wmv", "asf", "mpg", "mpeg", "m2v",
+    "vob", "mod", "tod", "flv", "ogv", "dv", "insv",
 ];
 
 /// A photo file or video on disk, or a RAW file without one. Paths are relative to the folder, with `/`.

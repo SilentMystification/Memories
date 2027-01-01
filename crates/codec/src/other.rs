@@ -1,6 +1,8 @@
-//! TIFF, WebP and GIF files. Cameras rarely make them, but scanners, editors and the web do.
+//! TIFF, WebP, GIF and rarer files. Cameras rarely make them, but scanners, editors and the web
+//! do.
 
 use crate::image::{message, over_white, Error, Image};
+use ::image::{DynamicImage, ImageFormat, ImageReader};
 use std::io::{BufRead, Cursor, Seek, SeekFrom};
 use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
@@ -11,6 +13,8 @@ pub enum Kind {
     Tiff,
     WebP,
     Gif,
+    /// Old or rare, such as BMP.
+    Rare(ImageFormat),
 }
 
 /// From this size on, the first picture of a TIFF file with others inside is no preview.
@@ -30,11 +34,45 @@ pub fn kind<T: BufRead + Seek>(file: &mut T) -> Option<Kind> {
         return Some(Kind::Gif);
     }
     if !head.starts_with(b"II*\0") && !head.starts_with(b"MM\0*") {
-        return None;
+        return rare(&head, file).map(Kind::Rare);
     }
     let found = is_picture(file).unwrap_or(false);
     file.seek(SeekFrom::Start(0)).ok()?;
     found.then_some(Kind::Tiff)
+}
+
+fn rare<T: BufRead + Seek>(head: &[u8; 12], file: &mut T) -> Option<ImageFormat> {
+    let starts: [(&[u8], ImageFormat); 7] = [
+        (b"BM", ImageFormat::Bmp),
+        (b"DDS ", ImageFormat::Dds),
+        (b"#?RADIANCE", ImageFormat::Hdr),
+        (&[0x76, 0x2F, 0x31, 0x01], ImageFormat::OpenExr),
+        (b"qoif", ImageFormat::Qoi),
+        (b"farbfeld", ImageFormat::Farbfeld),
+        (&[0, 0, 1, 0], ImageFormat::Ico),
+    ];
+    let known = starts
+        .into_iter()
+        .find(|(start, _)| head.starts_with(start));
+    if let Some((_, format)) = known {
+        return Some(format);
+    }
+    if head[0] == b'P' && matches!(head[1], b'1'..=b'7') && head[2].is_ascii_whitespace() {
+        return Some(ImageFormat::Pnm);
+    }
+    // A TGA file has no mark at its start, so its numbers have to make sense.
+    let [_, table, colors, ..] = *head;
+    let usual = matches!((table, colors), (1, 1 | 9) | (0, 2 | 3 | 10 | 11));
+    if !usual || head[8..12] != [0; 4] {
+        return None;
+    }
+    let mut rest = [0; 6];
+    file.seek(SeekFrom::Start(12)).ok()?;
+    let read = file.read_exact(&mut rest);
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let sides = rest[..2] != [0; 2] && rest[2..4] != [0; 2];
+    let good = read.is_ok() && sides && matches!(rest[4], 8 | 15 | 16 | 24 | 32) && rest[5] < 64;
+    good.then_some(ImageFormat::Tga)
 }
 
 /// Whether the first picture is the photo itself, and not the preview of a RAW file.
@@ -74,6 +112,9 @@ pub fn size<T: BufRead + Seek>(kind: Kind, file: T) -> Option<(u32, u32)> {
             let decoder = gif::DecodeOptions::new().read_info(file).ok()?;
             Some((decoder.width().into(), decoder.height().into()))
         }
+        Kind::Rare(format) => ImageReader::with_format(file, format)
+            .into_dimensions()
+            .ok(),
     }
 }
 
@@ -89,7 +130,7 @@ pub(crate) fn icc(file: &[u8]) -> Option<Vec<u8>> {
             let mut decoder = image_webp::WebPDecoder::new(data).ok()?;
             decoder.icc_profile().ok()?
         }
-        Kind::Gif => None,
+        Kind::Gif | Kind::Rare(_) => None,
     }
 }
 
@@ -109,7 +150,50 @@ pub(crate) fn decode(kind: Kind, file: &[u8]) -> Result<Image, Error> {
             Ok(Image { width, height, rgb })
         }
         Kind::Gif => decode_gif(file),
+        Kind::Rare(format) => decode_rare(format, file),
     }
+}
+
+fn decode_rare(format: ImageFormat, file: &[u8]) -> Result<Image, Error> {
+    let icon = format == ImageFormat::Ico;
+    if let Some(png) = icon.then(|| png_of_ico(file)).flatten() {
+        // The library refuses some kinds of PNG.
+        return crate::image::decode(png);
+    }
+    let mut reader = ImageReader::with_format(Cursor::new(file), format);
+    let mut limits = ::image::Limits::default();
+    limits.max_alloc = Some(4 << 30);
+    reader.limits(limits);
+    let picture = reader.decode().map_err(message)?;
+    let (width, height) = (picture.width(), picture.height());
+    let rgb = match picture {
+        // Linear light, which can be brighter than white.
+        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+            picture.to_rgb32f().iter().map(|v| light(*v)).collect()
+        }
+        picture if picture.color().has_alpha() => over_white::<4>(&picture.into_rgba8()),
+        picture => picture.into_rgb8().into_raw(),
+    };
+    Ok(Image { width, height, rgb })
+}
+
+/// The largest picture of an icon, if it is a PNG file of its own.
+fn png_of_ico(file: &[u8]) -> Option<&[u8]> {
+    let count = u16::from_le_bytes(file.get(4..6)?.try_into().ok()?) as usize;
+    let entries = file.get(6..)?.as_chunks::<16>().0.iter().take(count);
+    // 0 means 256.
+    let side = |value: u8| value.wrapping_sub(1) as u32;
+    let largest = entries.max_by_key(|entry| (side(entry[0]) + 1) * (side(entry[1]) + 1))?;
+    let number = |at: usize| {
+        let bytes: [u8; 4] = largest[at..at + 4].try_into().unwrap_or_default();
+        u32::from_le_bytes(bytes) as usize
+    };
+    let picture = file.get(number(12)..number(12).checked_add(number(8))?)?;
+    picture.starts_with(b"\x89PNG").then_some(picture)
+}
+
+fn light(value: f32) -> u8 {
+    crate::image::to_srgb((value.clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16)
 }
 
 fn decode_gif(file: &[u8]) -> Result<Image, Error> {
@@ -174,7 +258,6 @@ fn decode_tiff(file: &[u8]) -> Result<Image, Error> {
 
 /// The upper bits of each value. Parts of one are linear light.
 fn eight_bits(values: DecodingResult) -> Result<Vec<u8>, Error> {
-    let light = |v: f32| crate::image::to_srgb((v.clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16);
     Ok(match values {
         DecodingResult::U8(values) => values,
         DecodingResult::U16(values) => values
@@ -265,6 +348,24 @@ mod tests {
     }
 
     #[test]
+    fn rare_files_are_decoded() {
+        is_the_picture(include_bytes!("../tests/data/simple.bmp"), COLORS, 0);
+        is_the_picture(include_bytes!("../tests/data/simple.tga"), COLORS, 0);
+        is_the_picture(include_bytes!("../tests/data/simple.ppm"), COLORS, 0);
+        is_the_picture(include_bytes!("../tests/data/simple.qoi"), COLORS, 0);
+        is_the_picture(include_bytes!("../tests/data/simple.ico"), COLORS, 0);
+        is_the_picture(include_bytes!("../tests/data/simple.dds"), COLORS, 8);
+        is_the_picture(include_bytes!("../tests/data/simple.hdr"), COLORS, 6);
+        // One for EXR is made here.
+        let bright = ::image::Rgb32FImage::from_pixel(40, 24, ::image::Rgb([1.0, 0.0, 4.0]));
+        let mut file = Cursor::new(Vec::new());
+        let written = DynamicImage::from(bright).write_to(&mut file, ImageFormat::OpenExr);
+        written.unwrap();
+        let picture = image::decode(file.get_ref()).unwrap();
+        assert_eq!(picture.rgb[..3], [255, 0, 255]);
+    }
+
+    #[test]
     fn a_page_of_a_fax_has_black_and_white() {
         let page = image::decode(include_bytes!("../tests/data/fax.tif")).unwrap();
         assert!(page.rgb.iter().all(|value| [0, 255].contains(value)));
@@ -287,7 +388,9 @@ mod tests {
 
     #[test]
     fn damaged_files_never_panic() {
-        for file in [RGB, WEBP, GIF] {
+        let bmp = include_bytes!("../tests/data/simple.dds");
+        let ico = include_bytes!("../tests/data/simple.ico");
+        for file in [RGB, WEBP, GIF, bmp, ico] {
             for end in 0..file.len() {
                 let _ = image::decode(&file[..end]);
             }

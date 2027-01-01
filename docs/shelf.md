@@ -37,8 +37,7 @@ The user agreed to these on 2026-12-31. They are not shelved.
 1. ~~**Export to `.xmp`**~~: done on 2026-12-31.
 2. **Backup check**: compare the library with a second disk, say which photos exist only once, and copy only those.
 3. **All common file types, and the less common ones** (user, 2026-12-31: "We should support all common file types", "Unpopular formats should also be added"):
-   - Done: TIFF, WebP, GIF (first picture only), and a count of files that cannot be shown.
-   - Simple: BMP, JFIF, JPE, TGA, ICO, PNM, QOI, DDS, HDR, EXR.
+   - Done: TIFF, WebP, GIF (first picture only), BMP, JFIF, JPE, TGA, ICO, PNM, QOI, DDS, HDR, EXR, FF, and a count of files that cannot be shown.
    - RAW: RWL, GPR, SR2, SRF, KDC, DCR, MEF, FFF, IIQ, MOS, MRW, CRW, X3F. Samples are needed.
    - New: AVIF (its fast decoder needs an assembler on each build machine, and we have to turn the photo) and JPEG XL.
    - Videos: MKV, WebM, WMV, ASF, MPG, MPEG, VOB, MOD, TOD, FLV, OGV.

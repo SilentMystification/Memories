@@ -72,10 +72,16 @@ impl Condition {
 
 /// The types of files that there are, as people know them. Never stored, so the order can
 /// change.
-const KINDS: [&str; 27] = [
+const KINDS: &[&str] = &[
     "JPG", "PNG", "HEIC", "MPO", "3FR", "ARW", "CR2", "CR3", "DNG", "ERF", "NEF", "NRW", "ORF",
     "PEF", "RAF", "RAW", "RW2", "SRW", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS", "TIF", "WEBP",
-    "GIF",
+    "GIF", "BMP", "TGA", "ICO", "PNM", "QOI", "DDS", "HDR", "EXR", "FF",
+];
+
+/// Those of them that are what the sensor saw.
+const RAW: &[&str] = &[
+    "3FR", "ARW", "CR2", "CR3", "DNG", "ERF", "NEF", "NRW", "ORF", "PEF", "RAF", "RAW", "RW2",
+    "SRW",
 ];
 
 /// A number for the name of a file, without its folder, its type and the case of letters.
@@ -116,6 +122,12 @@ impl Kind {
             ("HEIF", "HEIC"),
             ("HIF", "HEIC"),
             ("TIFF", "TIF"),
+            ("JPE", "JPG"),
+            ("JFIF", "JPG"),
+            ("DIB", "BMP"),
+            ("PPM", "PNM"),
+            ("PGM", "PNM"),
+            ("PBM", "PNM"),
             ("3G2", "3GP"),
             ("M2TS", "MTS"),
         ];
@@ -129,10 +141,10 @@ impl Kind {
 
     pub fn role(self) -> Role {
         match self.name() {
-            None | Some("JPG" | "PNG" | "HEIC" | "TIF" | "WEBP" | "GIF") => Role::Picture,
             Some("MPO") => Role::Stereo,
             Some("MP4" | "M4V" | "MOV" | "3GP" | "AVI" | "MTS") => Role::Video,
-            Some(_) => Role::Raw,
+            Some(name) if RAW.contains(&name) => Role::Raw,
+            _ => Role::Picture,
         }
     }
 
