@@ -2,6 +2,42 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Weak points that are still open, 2027-01-02
+The user wants to "minimize the chances of something actually going" wrong, systemwide. These ten were found by reading the code of `465c3fa`; none was caused on purpose. **Nothing of this is built, and the user has not chosen yet:** ask which ones before you begin. Line numbers move, so search for the names.
+
+**Protect the data of the user**
+
+1. **All backups can be on the disk of the library.** The second folder is optional, and nothing recommends it. If that disk fails, the library and its backups are both lost.
+   - *Do:* recommend a folder on another disk (`drives.rs` knows serial numbers), and tell the user if the last copy there is old.
+2. **The copy in the second folder is not read back.** `back_up` in `engine/src/work.rs` uses `fs::copy` and `rename`, without a sync and without a check.
+   - *Do:* sync it, run `backup::check` on it, and then give it its name.
+3. **Silent damage to photos is not found.** `unchecked` in `engine/src/scene.rs` gives only pictures with several files of different contents, and shown ones that are known to be bad. A photo with one file is never checked. `check` in `work.rs` decodes files, but does not compare them with the stored BLAKE3 hash.
+   - *Do:* read all files slowly in the background and compare hashes. Tell the user if the contents changed and the date did not. Offer a good copy if there is one (`second_disk.rs`). Never write to a file without a confirmation. Changes of other programs are no damage.
+4. **A power cut can lose the last changes.** `synchronous` is `NORMAL` in `catalog/src/writer.rs`. The file stays whole, but the last commits (stars, groups, tags) can be missing. The comment there speaks only of photos, which a scan finds again.
+   - *Do:* sync commits with changes of the user (`FULL`), and keep `NORMAL` for imports. macOS needs `fullfsync` too. Measure both.
+5. **Small files are written in many ways.** Some are renamed without a sync: where the library is (`remember` in `app/src/place.rs`), the recent libraries, `first_look.rs`, `merged.rs`, the list in `write_times.rs`. After a power cut they can be empty.
+   - *Do:* one function for all of them: write beside, sync, rename, sync the folder. `unfinished.rs` does most of this already. Forbid `fs::write` with `clippy.toml`, as for `catch_unwind`.
+
+**Always start**
+
+6. **A bad update has no way back.** `clear_up` in `online/src/update.rs` deletes the version before at the start of the new one (`run` in `app/src/lib.rs`), before it is known whether the new one works.
+   - *Do:* keep `.old` until the library has shown. After two starts that failed, put it back, tell the user, and do not offer that version again. Consider that the old program cannot open a library with a newer format: then the backup from before the change is needed as well. Not for Android, where the system installs.
+7. **A driver that crashes at the start is left out only if the user chose that card.** `trial::begin` in `app/src/trial.rs` returns at once for the automatic choice (an empty key).
+   - *Do:* note each card that is tried. After a crash take the next one, and at last drawing without a card, if the system has that.
+
+**Contain and find failures**
+
+8. **A bad file ends the whole program, two times.** Only then does the `Journal` leave it out. Decoders of the system and our `unsafe` code for videos run in the process of the window.
+   - *Do:* decode video, HEIC and RAW in a process of its own, which alone ends. This is the largest item, and phones need another way. Do it only if item 9 or real use shows such crashes.
+9. **No search for new bad files.** `codec/tests/codec` and the tests of `video` have damaged files of a fixed kind. There is no fuzzing.
+   - *Do:* give changed files to all readers each night on GitHub (`cargo fuzz`, or the random numbers of `testkit`). Keep each file that fails as a test.
+10. **No test ends the program at random moments.** `trouble.rs` only leaves what such an end leaves, and `a_drive_can_leave_at_any_moment` takes away only the drive.
+    - *Do:* end a real process at many moments of imports, moves, edits and backups. Then open the library: it has to be whole, and each photo in one of both places. Few moments in the usual tests, which have to stay fast, and many each night.
+
+**Recommended order:** 1, 2, 4, 5, 6, 7 (small or medium, and they prevent the worst), then 10 and 9 (they find what nobody knows about), then 3, and 8 last.
+
+**Rules for this work:** all failures go through `crates/faults` ("Failures" in `architecture.md`). Commits have no lines that name an assistant (`memory.md`).
+
 ## Failures and damaged libraries, 2027-01-01
 On the branch `next`; how it works is in `architecture.md`, "Failures" and "A damaged library".
 - **Not tried:** a real crash in a decoder of Windows, macOS or Android, a disk that is really pulled out for less than six seconds, and the system ending the app on a phone. The tests leave what such an end leaves.
