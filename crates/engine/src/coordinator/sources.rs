@@ -132,9 +132,9 @@ impl Coordinator {
     pub(super) fn look_for_update(&mut self, asked: bool) {
         // Until there is an answer.
         self.update_at = Instant::now() + UPDATE_INTERVAL;
-        if let Some((version, _)) = self.program.clone() {
+        if let Some((version, file)) = self.program.clone() {
             let _ = self.submit(
-                Work::LookForUpdate(version, self.preferences.track, asked),
+                Work::LookForUpdate(version, file, self.preferences.track, asked),
                 Priority::Maintenance,
                 0,
             );

@@ -1864,6 +1864,7 @@ version = "0.4.0"
 dependencies = [
  "flate2",
  "memories-faces",
+ "memories-faults",
  "memories-log",
  "memories-reading",
  "ring",

@@ -1,7 +1,8 @@
 //! New versions of the program.
 
 use crate::{disk, Error, Online, Wanted};
-use memories_log::info;
+use memories_faults::whole;
+use memories_log::{info, warn};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -240,6 +241,7 @@ impl Online {
         &self,
         packed: &Packed,
         program: &Path,
+        installed: &Installed,
         progress: &mut dyn FnMut(u64) -> bool,
     ) -> Result<(), Error> {
         let wanted = Wanted {
@@ -255,6 +257,8 @@ impl Online {
         let done = self
             .file(&packed.path, wanted, &fetched, progress)
             .and_then(|()| unpack(&fetched, &new))
+            // Before it has its place: without this note, nothing would lead back.
+            .and_then(|()| installed.write(program))
             .and_then(|()| replace(program, &new));
         let _ = std::fs::remove_file(&fetched);
         let _ = std::fs::remove_file(&new);
@@ -299,17 +303,169 @@ fn replace(program: &Path, new: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// At the start: the version before is not needed any more. Only files that [`Online::install`]
-/// makes beside the program.
-pub fn clear_up(program: &Path) {
-    for ending in ["old", "new", "gz"] {
+/// Starts in a row that may fail before the version before takes over again.
+const TRIES: u32 = 2;
+/// Beside the program, until the new version has shown that it works.
+const INSTALLED: &str = "installed";
+/// The version that did not work, which is not offered again.
+const REFUSED: &str = "refused";
+
+/// What is noted when a version is installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    /// The version before, whose file is still there.
+    pub before: String,
+    pub version: String,
+    /// The newest format of a library that the version before can open.
+    pub format: i64,
+    /// Starts of the new one that did not get far enough.
+    begun: u32,
+}
+
+impl Installed {
+    pub fn new(before: &str, version: &str, format: i64) -> Self {
+        Self {
+            before: before.into(),
+            version: version.into(),
+            format,
+            begun: 0,
+        }
+    }
+
+    fn read(program: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(beside(program, INSTALLED)).ok()?;
+        let mut lines = text.lines();
+        let mut next = || lines.next();
+        Some(Self {
+            before: next()?.into(),
+            version: next()?.into(),
+            format: next()?.parse().ok()?,
+            begun: next()?.parse().ok()?,
+        })
+    }
+
+    fn write(&self, program: &Path) -> Result<(), Error> {
+        let Self {
+            before,
+            version,
+            format,
+            begun,
+        } = self;
+        let text = format!("{before}\n{version}\n{format}\n{begun}\n");
+        whole::replace(&beside(program, INSTALLED), text.as_bytes()).map_err(disk)
+    }
+}
+
+/// At the start, once the library is ours: removes what is not needed any more, and counts this
+/// start of a version that is new. Gives it back if that has failed too often. The caller puts
+/// the library back if it has to, and calls [`go_back`].
+pub fn begin(program: &Path, this: &str) -> Option<Installed> {
+    for ending in ["new", "gz", "bad"] {
         let _ = std::fs::remove_file(beside(program, ending));
     }
+    let noted = Installed::read(program).filter(|noted| noted.version == this);
+    let Some(mut noted) = noted else {
+        remove_old(program);
+        return None;
+    };
+    if noted.begun >= TRIES && beside(program, "old").is_file() {
+        return Some(noted);
+    }
+    noted.begun += 1;
+    if let Err(error) = noted.write(program) {
+        warn!("a new version that does not work would not be noticed: {error}");
+    }
+    None
+}
+
+fn remove_old(program: &Path) {
+    let _ = std::fs::remove_file(beside(program, "old"));
+    let _ = std::fs::remove_file(beside(program, INSTALLED));
+}
+
+/// This version has shown the library, so the one before can go. With `false` it ended in order
+/// before that, which says nothing.
+pub fn passed(program: &Path, shown: bool) {
+    match Installed::read(program) {
+        Some(_) if shown => remove_old(program),
+        Some(mut noted) => {
+            noted.begun = 0;
+            let _ = noted.write(program);
+        }
+        None => {}
+    }
+}
+
+/// Puts the version before in the place of this one, which runs. It is used from the next start
+/// on.
+pub fn go_back(program: &Path, noted: &Installed) -> Result<(), Error> {
+    let [old, bad] = ["old", "bad"].map(|ending| beside(program, ending));
+    std::fs::rename(program, &bad).map_err(disk)?;
+    if let Err(error) = std::fs::rename(&old, program) {
+        let _ = std::fs::rename(&bad, program);
+        return Err(disk(error));
+    }
+    whole::sync_folder(program);
+    let text = format!("{}\nnew\n", noted.version);
+    let _ = whole::replace(&beside(program, REFUSED), text.as_bytes());
+    let _ = std::fs::remove_file(beside(program, INSTALLED));
+    Ok(())
+}
+
+/// The version that did not work, and whether the user has not heard of it yet. From then on
+/// they have.
+pub fn refused(program: &Path) -> Option<(String, bool)> {
+    let file = beside(program, REFUSED);
+    let text = std::fs::read_to_string(&file).ok()?;
+    let mut lines = text.lines();
+    let version = lines.next()?.to_owned();
+    let new = lines.next() == Some("new");
+    if new {
+        let _ = whole::replace(&file, format!("{version}\n").as_bytes());
+    }
+    Some((version, new))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_that_does_not_start_gives_its_place_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("memories.exe");
+        let write = |path: &Path, text: &str| whole::replace(path, text.as_bytes()).unwrap();
+        let text = || std::fs::read_to_string(&program).unwrap();
+        let install = || {
+            write(&program, "old");
+            write(&beside(&program, "new"), "new");
+            replace(&program, &beside(&program, "new")).unwrap();
+            Installed::new("1.0.0", "1.0.1", 7).write(&program).unwrap();
+            assert_eq!(text(), "new");
+        };
+        install();
+        assert!(begin(&program, "1.0.1").is_none());
+        // It ended in order, but before the library showed.
+        passed(&program, false);
+        for _ in 0..TRIES {
+            assert!(begin(&program, "1.0.1").is_none());
+        }
+        let noted = begin(&program, "1.0.1").unwrap();
+        assert_eq!((noted.format, noted.before.as_str()), (7, "1.0.0"));
+        go_back(&program, &noted).unwrap();
+        assert_eq!(text(), "old");
+        assert!(begin(&program, "1.0.0").is_none());
+        assert_eq!(refused(&program), Some(("1.0.1".into(), true)));
+        assert_eq!(refused(&program), Some(("1.0.1".into(), false)));
+        // One that works takes the place for good.
+        install();
+        begin(&program, "1.0.1");
+        passed(&program, true);
+        for _ in 0..=TRIES {
+            assert!(begin(&program, "1.0.1").is_none());
+        }
+        assert!(text() == "new" && !beside(&program, "old").exists());
+    }
 
     #[test]
     fn versions_are_compared_by_their_numbers() {

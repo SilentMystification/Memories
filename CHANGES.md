@@ -12,6 +12,9 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- If a new version does not start two times, the version before and your library from then return by themselves.
+- If the driver of a graphics card stops the program at the start, Memories uses another card and tells you.
+- Your stars, tags and groups stay safe if the power fails directly after you change them.
 - If you disconnect or lock a phone during an import, the import waits. It continues when the phone returns unlocked.
 - Memories reads each backup in your second folder again, to make sure that it is good.
 - If a disk leaves during an import, move, export, copy or removal, the task waits. It continues when the disk returns.

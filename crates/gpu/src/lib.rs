@@ -35,6 +35,20 @@ struct Found {
     adapters: Vec<wgpu::Adapter>,
 }
 
+/// See [`Gpu::leave_out`].
+static LEFT_OUT: OnceLock<Vec<String>> = OnceLock::new();
+/// See [`Gpu::tell_of_opening`].
+static TELL: OnceLock<fn(&str, bool)> = OnceLock::new();
+
+/// All but those with these keys, or all if nothing else would be left.
+fn without<T>(all: Vec<T>, keys: &[String], key: impl Fn(&T) -> &String) -> Vec<T> {
+    let is_out = |one: &T| keys.contains(key(one));
+    match all.iter().all(is_out) {
+        true => all,
+        false => all.into_iter().filter(|one| !is_out(one)).collect(),
+    }
+}
+
 /// What a card is, without which one of several.
 fn kind(info: &wgpu::AdapterInfo) -> String {
     match (info.vendor, info.device) {
@@ -67,7 +81,15 @@ impl Gpu {
             required_limits: adapter.limits(),
             ..Default::default()
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
+        let tell = |begins| {
+            if let Some(tell) = TELL.get() {
+                tell(key, begins);
+            }
+        };
+        tell(true);
+        let opened = pollster::block_on(adapter.request_device(&descriptor));
+        tell(false);
+        let (device, queue) = opened?;
         Ok(Self {
             adapter,
             device,
@@ -163,7 +185,21 @@ impl Gpu {
                 adapters: vec![adapter],
             });
         }
-        out
+        without(out, LEFT_OUT.get().map_or(&[], Vec::as_slice), |found| {
+            &found.card.key
+        })
+    }
+
+    /// These cards are not used for anything until the program ends, unless there are no others:
+    /// their drivers have taken the program down. To be called once, before all else.
+    pub fn leave_out(keys: Vec<String>) {
+        let _ = LEFT_OUT.set(keys);
+    }
+
+    /// Calls this before each card is opened, with `true`, and after it. A driver that crashes
+    /// does it there most often.
+    pub fn tell_of_opening(tell: fn(&str, bool)) {
+        let _ = TELL.set(tell);
     }
 
     /// The cards of this computer, fastest kind first, without opening them.
@@ -220,7 +256,8 @@ impl Gpu {
             })
         })?;
         let info = adapter.get_info();
-        if Self::is_wanted(&info.name) {
+        let left_out = LEFT_OUT.get().is_some_and(|all| all.contains(&kind(&info)));
+        if Self::is_wanted(&info.name) && !left_out {
             return Ok(Self::open(adapter, &kind(&info))?);
         }
         let mut all = Self::find(instance).into_iter();

@@ -515,12 +515,12 @@ impl Coordinator {
                 self.update_at = Instant::now() + wait;
             }
             Command::InstallUpdate(release) => {
-                let Some((_, file)) = self.program.clone().filter(|_| self.updating.is_none())
+                let Some((this, file)) = self.program.clone().filter(|_| self.updating.is_none())
                 else {
                     return;
                 };
                 let stop = Arc::new(AtomicBool::new(false));
-                let work = Work::InstallUpdate(release, file, stop.clone());
+                let work = Work::InstallUpdate(release, this, file, stop.clone());
                 if self.submit(work, Priority::Visible, 0).is_some() {
                     self.updating = Some(stop);
                 }

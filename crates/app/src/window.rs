@@ -4,7 +4,7 @@ use crate::awake::Work;
 use crate::span::{screen_name, screens, Span};
 use crate::system::SystemNotices;
 use crate::watch::{self, Watch};
-use crate::{messages, place, platform, trial};
+use crate::{messages, place, platform, returning, trial};
 use memories_engine::{
     restore_backup, Album, Engine, EraseFaces, ExportFormat, FirstLook, FolderId, Frames,
     GpuImport, PhotoId, SlidesPlace, ViewId, MAIN_VIEW,
@@ -185,6 +185,8 @@ struct Opening {
     gpu: Gpu,
     /// See [`Running::gpu_refused`].
     gpu_refused: bool,
+    /// The driver of a card has taken the program down, so that card is not used any more.
+    gpu_left_out: bool,
     format: wgpu::TextureFormat,
     library: Library,
     start_screen: StartScreen,
@@ -283,6 +285,8 @@ struct Running {
     gpu: Gpu,
     /// The one that the user has chosen could not be used.
     gpu_refused: bool,
+    /// The driver of a card has taken the program down, so that card is not used any more.
+    gpu_left_out: bool,
     /// Of every window, because the pipelines are made for it.
     format: wgpu::TextureFormat,
     shared: Shared,
@@ -368,7 +372,8 @@ pub fn run(
     let result = app.error.take().map_or(Ok(()), Err);
     // From here on, nobody answers the system. It calls a window that is still there frozen.
     if let Some(running) = &app.running {
-        trial::passed(&running.library.folder);
+        trial::passed();
+        returning::ended();
         for open in &running.windows {
             open.window.set_visible(false);
         }
@@ -422,7 +427,7 @@ fn may_start_again(after_loss: bool, ran: Duration) -> bool {
     !after_loss || ran > Duration::from_secs(120)
 }
 
-fn start_again() -> Result<(), String> {
+pub fn start_again() -> Result<(), String> {
     let Some(program) = crate::program() else {
         return Ok(());
     };
@@ -563,20 +568,17 @@ impl App {
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
         let window = create_window(event_loop, &self.proxy, "Memories", phone)?;
         platform::prepare_gpu();
-        let instance = Gpu::instance().clone();
-        let surface = instance.create_surface(window.clone()).map_err(text)?;
         let library = self.library.take().ok_or("the window was opened twice")?;
         let look = FirstLook::read(&library.folder);
-        let wanted = match trial::begin(&library.folder, &look.gpu) {
-            true => look.gpu.as_str(),
-            false => {
-                warn!(
-                    "the graphics card {} did not get the library to show",
-                    look.gpu
-                );
-                ""
-            }
-        };
+        let trial = trial::begin(&library.folder, &look.gpu, memories_ui::version());
+        if !trial.left_out.is_empty() {
+            warn!("graphics cards are left out: {}", trial.left_out.join(", "));
+        }
+        Gpu::leave_out(trial.left_out);
+        Gpu::tell_of_opening(trial::opening);
+        let wanted = if trial.chosen { &*look.gpu } else { "" };
+        let instance = Gpu::instance().clone();
+        let surface = instance.create_surface(window.clone()).map_err(text)?;
         let open = |key: &str| {
             let gpu = Gpu::for_surface(&instance, &surface, key).map_err(text)?;
             let (config, format) = configure(&gpu, &surface, &window)?;
@@ -591,6 +593,7 @@ impl App {
             gpu_refused = true;
             open("")
         })?;
+        trial::draws(&gpu.key);
         let proxy = self.proxy.clone();
         gpu.on_lost(move |why| {
             let _ = proxy.send_event(UserEvent::CardLost(why));
@@ -614,6 +617,7 @@ impl App {
             instance,
             gpu,
             gpu_refused,
+            gpu_left_out: trial.new,
             format,
             library,
             start_screen,
@@ -678,6 +682,7 @@ impl App {
             instance: opening.instance,
             gpu: opening.gpu,
             gpu_refused: opening.gpu_refused,
+            gpu_left_out: opening.gpu_left_out,
             format: opening.format,
             shared,
             library: opening.library,
@@ -1221,6 +1226,15 @@ impl Running {
     /// The card that the user has chosen could not draw, so another one does. The choice is
     /// taken back, or each start would try it again.
     fn tell_refused_gpu(&mut self) {
+        if let Some(news) = returning::news() {
+            self.shared.report_problem(&news);
+        }
+        if std::mem::take(&mut self.gpu_left_out) {
+            let text =
+                "The driver of a graphics card stopped Memories at the start. Memories does \
+                        not use this card any more. To try it again, choose it in the settings";
+            self.shared.report_problem(text);
+        }
         if !self.gpu_refused || self.shared.drawing_gpu().is_none() {
             return;
         }
@@ -1775,7 +1789,8 @@ impl Running {
             if start.is_over() {
                 info!("the library shows after {now:.2} s");
                 self.start_screen = None;
-                trial::passed(&self.library.folder);
+                trial::passed();
+                returning::shown();
             } else {
                 let size = [open.config.width as f32, open.config.height as f32];
                 let scale = open.window.scale_factor() as f32;

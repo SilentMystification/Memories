@@ -213,6 +213,12 @@ fn an_older_library_learns_where_its_photos_were_taken() {
     assert!(ui.backups.iter().any(|b| b.reason == Reason::Upgrade));
     assert_eq!(listing(&photos), before);
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+    drop(ui);
+    // The version before comes back, and has to be able to open it.
+    memories_engine::back_to_format(&data, 9).unwrap();
+    let format = memories_catalog::backup::format(&data.join("catalog.db"));
+    assert_eq!(format.unwrap(), 9);
+    assert!(memories_engine::back_to_format(&data, 8).is_err());
 }
 
 /// When files were made is read after the import.

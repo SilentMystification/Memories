@@ -2,7 +2,7 @@
 
 #![allow(clippy::disallowed_methods)]
 
-use memories_online::update::{clear_up, Looked, Release, Track};
+use memories_online::update::{begin, Installed, Looked, Release, Track};
 use memories_online::{is_wanted, Error, Online, Wanted};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -181,13 +181,16 @@ fn a_new_version_takes_the_place_of_the_old_one() {
 
     // Damaged on its way: everything stays as it was.
     put(&files, &place, &vec![1; file.len()]);
-    let result = online.install(&release, &program, &mut |_| true);
+    let noted = Installed::new("0.2.3", "0.2.10", 1);
+    let result = online.install(&release, &program, &noted, &mut |_| true);
     assert!(matches!(result, Err(Error::Refused(_))));
     assert_eq!(read(&program), "old");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 
     put(&files, &place, &file);
-    online.install(&release, &program, &mut |_| true).unwrap();
+    online
+        .install(&release, &program, &noted, &mut |_| true)
+        .unwrap();
     assert_eq!(read(&program), "new");
     #[cfg(unix)]
     {
@@ -195,7 +198,7 @@ fn a_new_version_takes_the_place_of_the_old_one() {
         let mode = std::fs::metadata(&program).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111, "it can be started");
     }
-    clear_up(&program);
+    begin(&program, "1.0.0");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 
     // Nonsense about the file.

@@ -8,6 +8,7 @@ mod awake;
 mod messages;
 mod place;
 mod platform;
+mod returning;
 mod screenshot;
 mod span;
 mod system;
@@ -171,10 +172,6 @@ fn program() -> Option<PathBuf> {
 }
 
 fn run() -> Result<(), String> {
-    if let Some(file) = program().filter(|_| !cfg!(any(target_os = "android", target_os = "ios"))) {
-        memories_engine::clear_up_after_update(&file);
-    }
-
     let mut arguments = parse(std::env::args_os().skip(1))?;
     if let Some(name) = std::env::var_os("MEMORIES_LOG").filter(|_| arguments.log == Levels::OFF) {
         // It used to be `1`.
@@ -232,12 +229,21 @@ fn open(arguments: Arguments) -> Result<(), String> {
             arguments.size.unwrap_or([1280, 800]),
             (&arguments.search, &arguments.keys),
         ),
-        None => window::run(
-            claimed(data_dir, missing, usual),
-            arguments.folders,
-            arguments.dropped,
-            arguments.one_window,
-        ),
+        None => {
+            let library = claimed(data_dir, missing, usual);
+            if returning::begin(&library) {
+                // The version before opens it.
+                drop(library);
+                window::start_again()
+            } else {
+                window::run(
+                    library,
+                    arguments.folders,
+                    arguments.dropped,
+                    arguments.one_window,
+                )
+            }
+        }
     };
     memories_log::flush();
     result

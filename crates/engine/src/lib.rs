@@ -112,7 +112,7 @@ pub use memories_ingest::{is_photo, is_video};
 pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_looking::{Looker, Model as LookModel, MODELS as LOOK_MODELS};
-pub use memories_online::update::{clear_up as clear_up_after_update, Release, Track};
+pub use memories_online::update::{self, Release, Track};
 pub use memories_phone::{Item as PhoneItem, Phone, Phones};
 pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
@@ -209,6 +209,25 @@ pub fn begin_anew(library: &Path) -> Result<(), String> {
 }
 
 /// The program ends, though something may hang. That is no failure of the files that are open.
+/// Puts a library that a newer version has changed back to how it was before that, so that a
+/// version that knows only this `format` can open it. It must not be open. Nothing that the user
+/// did is lost: the newer version has never shown it.
+pub fn back_to_format(library: &std::path::Path, format: i64) -> Result<(), String> {
+    use memories_catalog::backup::{self, Reason, CATALOG};
+    let catalog = library.join(CATALOG);
+    if !catalog.exists() || backup::format(&catalog).map_err(|e| e.to_string())? <= format {
+        return Ok(());
+    }
+    let folder = library.join(BACKUPS);
+    let mut all = backup::backups(&folder).into_iter();
+    let usable = |own: &Backup| {
+        own.reason == Reason::Upgrade && backup::format(&own.path).is_ok_and(|own| own <= format)
+    };
+    let before = all.find(usable);
+    let before = before.ok_or("there is no backup from before the new version")?;
+    backup::restore(library, &folder, &before.path).map_err(|error| error.to_string())
+}
+
 pub fn end_in_order() {
     coordinator::end_in_order();
 }

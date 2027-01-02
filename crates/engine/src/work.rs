@@ -55,7 +55,7 @@ use memories_ingest::{
     compare, is_video, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
 };
 use memories_log::{debug, error, info, log_enabled, trace, warn, Level};
-use memories_online::update::{Looked, Release, Track};
+use memories_online::update::{Installed, Looked, Release, Track};
 use memories_online::Online;
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, Task};
@@ -215,9 +215,10 @@ pub(crate) enum Work {
     /// See [`crate::heic`].
     TryHeic(PhotoId),
     /// Asks for a version newer than this one. `true` if the user waits for the answer.
-    LookForUpdate(String, Track, bool),
+    LookForUpdate(String, PathBuf, Track, bool),
     /// Puts a version in the place of this file, unless it is stopped.
-    InstallUpdate(Release, PathBuf, Arc<AtomicBool>),
+    /// The text is this version.
+    InstallUpdate(Release, String, PathBuf, Arc<AtomicBool>),
     /// Backs up the library before these changes.
     BackUpForMerges(Vec<memories_catalog::Step>),
     /// Looks for searches that find something, today being this day.
@@ -610,8 +611,14 @@ impl Context {
                     heic::compare(&file, threads, &cancelled);
                 }
             }
-            Work::LookForUpdate(this, track, asked) => {
-                let found = Online::new().newer(this, *track);
+            Work::LookForUpdate(this, program, track, asked) => {
+                // It did not start here, so the next one is waited for.
+                let refused = memories_online::update::refused(program);
+                let refused = refused.map(|(version, _)| version);
+                let found = Online::new().newer(this, *track).map(|found| match found {
+                    Looked::New(own) if Some(&own.version) == refused.as_ref() => Looked::Nothing,
+                    found => found,
+                });
                 self.done(Command::LookedForUpdate(found.is_ok()));
                 match found {
                     Ok(Looked::New(release)) => self.event(Event::Update(Update::Found(release))),
@@ -626,8 +633,8 @@ impl Context {
                     _ => {}
                 }
             }
-            Work::InstallUpdate(release, program, stop) => {
-                let news = self.install_update(release, program, stop);
+            Work::InstallUpdate(release, this, program, stop) => {
+                let news = self.install_update(release, this, program, stop);
                 self.done(Command::UpdateDone);
                 self.event(Event::Update(news));
             }
@@ -1623,7 +1630,13 @@ impl Context {
         snapshot.folders.iter().map(Need::of).collect()
     }
 
-    fn install_update(&self, release: &Release, program: &Path, stop: &AtomicBool) -> Update {
+    fn install_update(
+        &self,
+        release: &Release,
+        this: &str,
+        program: &Path,
+        stop: &AtomicBool,
+    ) -> Update {
         let Some(file) = &release.file else {
             return Update::Failed("there is no file for this computer yet".into());
         };
@@ -1644,7 +1657,8 @@ impl Context {
             }
             !stop.load(Relaxed)
         };
-        match Online::new().install(file, program, &mut progress) {
+        let noted = Installed::new(this, &release.version, Catalog::FORMAT);
+        match Online::new().install(file, program, &noted, &mut progress) {
             Ok(()) => Update::Ready(release.version.clone()),
             Err(memories_online::Error::Stopped) => Update::Stopped,
             Err(error) => Update::Failed(error.to_string()),

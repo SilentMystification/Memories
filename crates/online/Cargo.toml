@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 flate2 = { workspace = true }
+memories-faults = { workspace = true }
 memories-log = { workspace = true }
 ring = { workspace = true }
 rustls = { workspace = true }
