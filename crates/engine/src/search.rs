@@ -25,11 +25,10 @@
 use crate::habits::{Habit, Habits};
 use crate::reading::{self, folded};
 use crate::things::Facts;
-use crate::travel::Located;
+use crate::travel::{InFolders, Located};
 use memories_catalog::{fields, Condition, Fields, NO_DATE, NO_LOCATION};
 use memories_cluster::{Criterion, Level};
 pub(crate) use memories_core::date::days;
-use memories_core::FolderId;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -1101,17 +1100,19 @@ struct Search<'a> {
 }
 
 /// Which rows are the same picture, for counting each of them once.
-#[derive(Default)]
-struct Pictures {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Pictures {
     /// The best row of each picture, and whether there are others. `None` if it is not shown.
     /// Empty if every row is a picture of its own.
-    best: Vec<Option<(u32, bool)>>,
+    best: Arc<Vec<Option<(u32, bool)>>>,
     /// Only these rows count, which the rest of the search finds. Empty for all.
     among: Vec<bool>,
 }
 
 impl Pictures {
-    fn of(count: usize, once: &[u32], versions: &HashMap<u32, Vec<u32>>) -> Self {
+    /// `once` has a row for each picture that is shown, and `versions` all rows of those that
+    /// have several, the best first.
+    pub fn of(count: usize, once: &[u32], versions: &HashMap<u32, Vec<u32>>) -> Self {
         let mut best = vec![None; count];
         for &row in once {
             best[row as usize] = Some((row, false));
@@ -1122,7 +1123,7 @@ impl Pictures {
             }
         }
         Self {
-            best,
+            best: Arc::new(best),
             among: Vec::new(),
         }
     }
@@ -1172,21 +1173,12 @@ impl Pictures {
 
 /// Finds all photos if nothing was typed.
 pub(crate) fn find(facts: Facts, files: Files, text: &str) -> Found {
-    find_with(facts, files, text, Pictures::default, false)
+    find_with(facts, files, text, Pictures::default(), false)
 }
 
-/// Counts each picture of the hints once: `once` has a row for each that is shown, and
-/// `versions` all rows of those that have several, the best first. If several words without a
-/// filter find nothing together, but each of them does, it finds what has the most of them.
-pub(crate) fn find_once(
-    facts: Facts,
-    files: Files,
-    text: &str,
-    once: &[u32],
-    versions: &HashMap<u32, Vec<u32>>,
-) -> Found {
-    let count = facts.snapshot.photos.len();
-    let pictures = || Pictures::of(count, once, versions);
+/// Counts each of the pictures once in the hints. If several words without a filter find nothing
+/// together, but each of them does, it finds what has the most of them.
+pub(crate) fn find_once(facts: Facts, files: Files, text: &str, pictures: Pictures) -> Found {
     find_with(facts, files, text, pictures, true)
 }
 
@@ -1194,7 +1186,7 @@ fn find_with(
     facts: Facts,
     files: Files,
     text: &str,
-    pictures: impl FnOnce() -> Pictures,
+    mut pictures: Pictures,
     partly: bool,
 ) -> Found {
     let mut search = Search {
@@ -1232,7 +1224,6 @@ fn find_with(
     let hints = match filter.as_ref().or_else(|| last(&query)).filter(|_| typing) {
         Some(word) => {
             // Those that go together with what is before it, or else any.
-            let mut pictures = pictures();
             if let Query::All(parts) = &query {
                 let before = &parts[..parts.len().saturating_sub(1)];
                 pictures.among = match before {
@@ -1995,6 +1986,11 @@ impl Search<'_> {
         self.places.get_or_insert_with(located).clone()
     }
 
+    fn in_folders(&mut self) -> Arc<InFolders> {
+        let paths = self.read.get_or_insert_with(self.files);
+        InFolders::of(&self.facts.snapshot.photos, paths)
+    }
+
     /// Photos that have nothing of this kind, which is the name of a filter or of a field.
     /// `None` if there is no such kind.
     fn missing(&mut self, kind: &str) -> Option<Vec<bool>> {
@@ -2223,24 +2219,15 @@ impl Search<'_> {
         if !word.scope.is_empty() || word.text.chars().count() < 2 {
             return out;
         }
-        let photos = &self.facts.snapshot.photos;
-        let read = self.read.get_or_insert_with(self.files);
-        // There are far fewer folders than photos.
+        let all = self.in_folders();
         let mut known: HashMap<&str, bool> = HashMap::new();
-        let mut last = ("", false);
-        for (photo, path) in read.iter() {
-            let Some((folders, _)) = path.rsplit_once('/') else {
-                continue;
-            };
-            let fits = || folders.split('/').any(|name| word.fits(name, false));
-            if last.0 != folders {
-                last = (folders, *known.entry(folders).or_insert_with(fits));
-            }
-            if last.1 {
-                if let Some(row) = photos.position(*photo) {
-                    out[row] = true;
-                }
-            }
+        let mut fits = |name| *known.entry(name).or_insert_with(|| word.fits(name, false));
+        let folders = all.folders.iter();
+        let folders = folders.map(|(_, inside)| inside.split('/').any(&mut fits));
+        let folders: Vec<bool> = folders.collect();
+        if folders.contains(&true) {
+            let rows = out.iter_mut().zip(&all.rows);
+            rows.for_each(|(out, folder)| *out = folders[*folder as usize]);
         }
         out
     }
@@ -2399,37 +2386,28 @@ impl Search<'_> {
                 Some((folder.id, name))
             });
             let roots: HashMap<_, String> = roots.collect();
-            let read = self.read.get_or_insert_with(self.files);
-            let mut inside_of: Vec<(&str, usize)> = Vec::new();
+            let all = self.in_folders();
             let mut known: HashMap<&str, bool> = HashMap::new();
-            // The names that fit of the last folder. Its files are next to each other.
-            let mut last: (Option<(FolderId, &str)>, Vec<&str>) = (None, Vec::new());
-            // Mostly in the order of the photos.
-            let mut next = 0;
-            for (photo, path) in read.iter() {
-                let row = match photos.id.get(next) == Some(photo) {
-                    true => next,
-                    false => match photos.position(*photo) {
-                        Some(row) => row,
-                        None => continue,
-                    },
-                };
-                next = row + 1;
-                let inside = path.rsplit_once('/').map_or("", |(folders, _)| folders);
-                let folder = photos.folder[row];
-                if last.0 != Some((folder, inside)) {
-                    last = (Some((folder, inside)), Vec::new());
-                    let root = roots.get(&folder).map(String::as_str);
-                    for name in root.into_iter().chain(inside.split('/')) {
-                        // A photo counts once for each name.
-                        let fits = *known.entry(name).or_insert_with(|| fits(name));
-                        if fits && !name.is_empty() && !last.1.contains(&name) {
-                            last.1.push(name);
-                        }
+            // For each folder, the names that fit of it and of those around it.
+            let names = all.folders.iter().enumerate().map(|(n, (folder, inside))| {
+                let mut out: Vec<&str> = Vec::new();
+                let root = roots.get(folder).filter(|_| n > 0).map(String::as_str);
+                for name in root.into_iter().chain(inside.split('/')) {
+                    // A photo counts once for each name.
+                    let fits = *known.entry(name).or_insert_with(|| fits(name));
+                    if fits && !name.is_empty() && !out.contains(&name) {
+                        out.push(name);
                     }
                 }
-                inside_of.extend(last.1.iter().map(|name| (*name, row)));
-            }
+                out
+            });
+            let names: Vec<Vec<&str>> = names.collect();
+            let some = names.iter().any(|names| !names.is_empty());
+            let rows = all.rows.iter().enumerate().filter(|_| some);
+            let inside_of = rows.flat_map(|(row, folder)| {
+                let names = names[*folder as usize].iter();
+                names.map(move |name| (*name, row))
+            });
             let found = pictures.count(inside_of).into_iter();
             kinds.push(found.map(|(n, c)| Hint::new("folder", n, c)).collect());
         }
@@ -2681,7 +2659,10 @@ mod tests {
             today: TODAY,
         };
         match shown {
-            true => find_once(facts, &files, text, &[0, 1, 2, 3], &HashMap::new()),
+            true => {
+                let all = Pictures::of(4, &[0, 1, 2, 3], &HashMap::new());
+                find_once(facts, &files, text, all)
+            }
             false => find(facts, &files, text),
         }
     }
@@ -3056,7 +3037,8 @@ mod tests {
             ("city:", "Berlin", 2),
             ("is:portr", "portrait", 0),
         ] {
-            let hints = find_once(facts, &files, text, &once, &versions).hints;
+            let pictures = Pictures::of(snapshot.photos.len(), &once, &versions);
+            let hints = find_once(facts, &files, text, pictures).hints;
             let hint = hints.iter().find(|hint| hint.name == name);
             assert_eq!(hint.map_or(0, |hint| hint.count), count, "{text} {hints:?}");
         }

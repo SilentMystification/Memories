@@ -24,6 +24,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 /// Photos larger than this many pixels are drawn one by one. Smaller ones come
 /// from the base layer, which always holds the whole library.
@@ -353,13 +354,17 @@ pub struct Base {
     next: Option<([Pieces; 2], usize)>,
     /// Photos of the next scene that are copied to the GPU per frame.
     per_frame: usize,
+    /// A frame goes on with more of them for so long.
+    room: Duration,
     /// [`Scene::number`] of what is there.
     number: u64,
 }
 
-/// Photos of the next scene that are copied to the GPU per frame, four megabytes. More would
-/// make frames longer that show something in motion.
+/// Photos of the next scene that are copied to the GPU per frame at least, four megabytes.
 const PER_FRAME: usize = 100_000;
+/// A fast computer copies more of them in this time. Longer would delay a frame that shows
+/// something in motion.
+const ROOM: Duration = Duration::from_millis(4);
 /// But nobody should wait for more frames than this, however many photos there are.
 const MOST_FRAMES: usize = 24;
 
@@ -370,6 +375,7 @@ impl Base {
             glowing: Pieces::new(gpu, "glow"),
             next: None,
             per_frame: PER_FRAME,
+            room: ROOM,
             number: 0,
         }
     }
@@ -394,6 +400,7 @@ impl Base {
     /// Copies some more of the next scene. Returns whether it is complete, which
     /// [`Base::set_scene`] then relies on.
     pub fn prepare(&mut self, gpu: &Gpu, scene: &Scene) -> bool {
+        let start = Instant::now();
         let (size, count) = (self.all.size, scene.base.len());
         let ([all, glowing], done) = self.next.get_or_insert_with(|| {
             let mut next = [Pieces::new(gpu, "base layer"), Pieces::new(gpu, "glow")];
@@ -402,14 +409,20 @@ impl Base {
             (next, 0)
         });
         let part = self.per_frame.max(count.div_ceil(MOST_FRAMES));
-        let end = (*done + part).min(count);
-        all.write_part(gpu, &scene.base, *done..end);
-        *done = end;
+        // As long as there is time for another part like the last one.
+        let mut took = Duration::ZERO;
+        while *done < count && (took.is_zero() || start.elapsed() + took < self.room) {
+            let before = Instant::now();
+            let end = (*done + part).min(count);
+            all.write_part(gpu, &scene.base, *done..end);
+            *done = end;
+            took = before.elapsed().max(Duration::from_nanos(1));
+        }
         // They are far fewer.
-        if end == count {
+        if *done == count {
             glowing.write(gpu, &scene.glowing);
         }
-        end == count
+        *done == count
     }
 
     /// Forgets what was copied of the next scene, because there is another one.
@@ -450,6 +463,7 @@ impl Base {
     pub fn set_piece(&mut self, gpu: &Gpu, scene: &Scene, size: u32) {
         (self.all.size, self.glowing.size) = (size, size);
         (self.next, self.per_frame, self.number) = (None, size as usize, 0);
+        self.room = Duration::ZERO;
         self.set_scene(gpu, scene);
     }
 }

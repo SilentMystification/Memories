@@ -30,7 +30,8 @@ pub use motion::{liveliness, most_tilt, seed, tilt, DRIFT, GROUP_DRIFT, ROCKING,
 use memories_core::{FolderId, PhotoId};
 use pack::Circle;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::ops::Range;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Deepest nesting supported, with groups inside groups of the user.
 pub const MAX_LEVELS: usize = 8;
@@ -205,9 +206,9 @@ impl Layout {
     }
 }
 
+/// A photo in an innermost group.
 #[derive(Clone, Copy)]
-struct Sorted {
-    keys: [i64; MAX_LEVELS],
+struct Member {
     taken: i64,
     id: PhotoId,
     row: u32,
@@ -216,7 +217,18 @@ struct Sorted {
     shown: bool,
 }
 
-impl Sorted {
+/// An innermost group: its key at each level.
+type Keys = [i64; MAX_LEVELS];
+
+/// One of the groups that a photo is in.
+#[derive(Clone, Copy)]
+struct Within {
+    keys: Keys,
+    /// See [`Slot::place`].
+    place: u64,
+}
+
+impl Within {
     /// The same photo with a value at a level.
     fn with(&self, level: usize, field: &Field, value: u32) -> Self {
         let mut keys = self.keys;
@@ -234,7 +246,6 @@ impl Sorted {
         Self {
             keys,
             place: place ^ place >> 32,
-            ..*self
         }
     }
 }
@@ -348,7 +359,13 @@ fn arrange(
         })
         .collect();
     assert!(located.iter().flatten().all(|keys| keys.len() == count));
-    let mut sorted: Vec<Sorted> = Vec::with_capacity(count);
+    // All photos with the number of their group, because there are far fewer groups than photos.
+    let mut members: Vec<(u32, Member)> = Vec::with_capacity(count);
+    let mut groups: Vec<Keys> = Vec::new();
+    let mut numbers: HashMap<Keys, u32> = HashMap::new();
+    // Most are in the same one as the photo before.
+    let mut last = (None, 0);
+    let mut within: Vec<Within> = Vec::new();
     for i in 0..count {
         let mut keys = [0; MAX_LEVELS];
         for ((key, criterion), located) in keys.iter_mut().zip(criteria).zip(&located) {
@@ -378,15 +395,8 @@ fn arrange(
             }
             continue;
         }
-        let first = sorted.len();
-        sorted.push(Sorted {
-            keys,
-            taken: photos.taken[i],
-            id: photos.id[i],
-            row: i as u32,
-            place: 0,
-            shown: is_shown[i],
-        });
+        within.clear();
+        within.push(Within { keys, place: 0 });
         for (level, field) in fields.iter_mut().enumerate() {
             let Some((field, read)) = field else { continue };
             let start = *read;
@@ -395,21 +405,38 @@ fn arrange(
             }
             let values = &field.members[start..*read];
             // One entry for each combination of values.
-            for old in first..sorted.len() {
+            for old in 0..within.len() {
                 for &(_, value) in values.iter().skip(1) {
-                    if sorted.len() - first >= MOST_PLACES {
+                    if within.len() >= MOST_PLACES {
                         break;
                     }
-                    let entry = sorted[old].with(level, field, value);
-                    sorted.push(entry);
+                    let entry = within[old].with(level, field, value);
+                    within.push(entry);
                 }
                 if let Some(&(_, value)) = values.first() {
-                    sorted[old] = sorted[old].with(level, field, value);
+                    within[old] = within[old].with(level, field, value);
                 }
             }
         }
+        for Within { keys, place } in &within {
+            if last.0 != Some(*keys) {
+                let number = numbers.entry(*keys).or_insert_with(|| {
+                    groups.push(*keys);
+                    groups.len() as u32 - 1
+                });
+                last = (Some(*keys), *number);
+            }
+            let member = Member {
+                taken: photos.taken[i],
+                id: photos.id[i],
+                row: i as u32,
+                place: *place,
+                shown: is_shown[i],
+            };
+            members.push((last.1, member));
+        }
     }
-    sorted.sort_unstable_by_key(|p| (p.keys, p.taken, p.id));
+    let (groups, mut members) = by_group(groups, &members);
     drop(step);
 
     // Only with fields can a group hold a photo twice.
@@ -417,7 +444,7 @@ fn arrange(
     let mut seen = vec![0; if several { count } else { 0 }];
     let mut out = Layout::default();
     out.photos.reserve(shown.len());
-    if !sorted.is_empty() {
+    if !groups.is_empty() {
         let known = Known {
             photos,
             spacing,
@@ -441,20 +468,50 @@ fn arrange(
         };
         // The photos of each innermost group depend on nothing else.
         let mut leaves = Vec::new();
-        find_leaves(&sorted, &known, 0, (0, FIRST_NAME), &mut leaves);
+        find_leaves(&groups, &known, 0, (0, FIRST_NAME), &mut leaves);
         let filled: Vec<OnceLock<Filled>> = leaves.iter().map(|_| OnceLock::new()).collect();
+        let mut rest = &mut members[..];
+        let parts = groups.iter().map(|(_, count)| {
+            let (part, others) = std::mem::take(&mut rest).split_at_mut(*count);
+            rest = others;
+            Mutex::new(part)
+        });
+        let parts: Vec<Mutex<&mut [Member]>> = parts.collect();
         run(leaves.len(), &|i| {
-            let (members, name) = leaves[i];
+            let mut members = parts[i].lock().unwrap_or_else(PoisonError::into_inner);
+            members.sort_by_key(|member| (member.taken, member.id));
+            let (members, name) = (&**members, leaves[i]);
             let _ = filled[i].set(match grid {
                 true => in_order(members),
                 false => scatter::fill(members, name, members[0].place, &known),
             });
         });
-        let mut filled = filled
-            .into_iter()
-            .map(|one| one.into_inner().unwrap_or_default());
+        let filled = filled.into_iter();
+        let filled = filled.map(|one| one.into_inner().unwrap_or_default());
+        let filled: Vec<Filled> = filled.collect();
+        // The same for those in one group of the level above. Above that are only a few.
+        let level = criteria.len().saturating_sub(1);
+        let mut start = 0;
+        let around = groups.chunk_by(|(a, _), (b, _)| a[..level] == b[..level]);
+        let around = around.map(|inner| {
+            start += inner.len();
+            start - inner.len()..start
+        });
+        let around: Vec<Range<usize>> = around.collect();
+        let settled: Vec<OnceLock<Settled>> = around.iter().map(|_| OnceLock::new()).collect();
+        run(around.len(), &|i| {
+            let inner = filled[around[i].clone()]
+                .iter()
+                .zip(&leaves[around[i].clone()]);
+            let shown = inner.filter(|(one, _)| !one.photos.is_empty());
+            let inner: Vec<(f64, u64)> = shown.map(|(one, name)| (one.radius, *name)).collect();
+            let _ = settled[i].set(settle_inside(&inner, &known));
+        });
+        let settled = settled.into_iter();
+        let mut settled = settled.map(|one| one.into_inner().unwrap_or_default());
         let place = (0, 0, NO_PARENT);
-        build(&mut out, &sorted, &known, place, &mut filled, &mut seen);
+        let made = (&mut filled.into_iter() as &mut _, &mut settled as &mut _);
+        build(&mut out, &groups, &known, place, made, &mut seen);
     }
     if out.groups.is_empty() || grid {
         return out;
@@ -476,6 +533,32 @@ fn arrange(
         }
     }
     out
+}
+
+/// Sorts the groups by their keys, and puts the members of each next to each other. Returns how
+/// many each group has.
+fn by_group(groups: Vec<Keys>, members: &[(u32, Member)]) -> (Vec<(Keys, usize)>, Vec<Member>) {
+    let Some((_, any)) = members.first() else {
+        return Default::default();
+    };
+    let mut counts = vec![0; groups.len()];
+    members.iter().for_each(|(n, _)| counts[*n as usize] += 1);
+    let mut order: Vec<usize> = (0..groups.len()).collect();
+    order.sort_unstable_by_key(|n| groups[*n]);
+    let mut next = vec![0; groups.len()];
+    let mut end = 0;
+    for n in &order {
+        next[*n] = end;
+        end += counts[*n];
+    }
+    let mut out = vec![*any; members.len()];
+    for (n, member) in members {
+        let at = &mut next[*n as usize];
+        out[*at] = *member;
+        *at += 1;
+    }
+    let groups = order.into_iter().map(|n| (groups[n], counts[n]));
+    (groups.collect(), out)
 }
 
 /// What is the same for all groups.
@@ -501,8 +584,34 @@ struct Filled {
     radius: f64,
 }
 
+/// Where the groups inside of another one are, and what is around them.
+type Settled = (Vec<Circle>, Option<Circle>);
+
+/// Puts groups beside each other, of which the radius and the name are known.
+fn settle_inside(inner: &[(f64, u64)], known: &Known) -> Settled {
+    let circle = |(radius, _): &(f64, u64)| Circle {
+        x: 0.0,
+        y: 0.0,
+        r: radius * (1.0 + GROUP_MARGIN),
+    };
+    let mut circles: Vec<Circle> = inner.iter().map(circle).collect();
+    if known.grid || circles.is_empty() {
+        return (circles, None);
+    }
+    let _scope = scope("arrange: groups").of(circles.len());
+    let old = inner.iter().map(|(_, name)| {
+        let [x, y, r] = known.places.get(name)?.map(f64::from);
+        let r = r * (1.0 + GROUP_MARGIN);
+        Some(Circle { x, y, r })
+    });
+    let old: Vec<Option<Circle>> = old.collect();
+    settle::settle(&mut circles, &old);
+    let around = pack::enclose_steadily(&circles);
+    (circles, Some(around))
+}
+
 /// For the grid, which places them later.
-fn in_order(members: &[Sorted]) -> Filled {
+fn in_order(members: &[Member]) -> Filled {
     let shown = members.iter().filter(|member| member.shown);
     let (x, y) = (0.0, 0.0);
     Filled {
@@ -526,31 +635,35 @@ fn named(known: &Known, depth: usize, key: i64, around: u64) -> (i64, u64) {
     (key, name ^ name >> 29)
 }
 
-/// The innermost groups with their names, in the order in which [`build`] comes to them.
-fn find_leaves<'a>(
-    members: &'a [Sorted],
+/// The names of the innermost groups, in the order in which [`build`] comes to them.
+fn find_leaves(
+    groups: &[(Keys, usize)],
     known: &Known,
     depth: usize,
     (key, around): (i64, u64),
-    out: &mut Vec<(&'a [Sorted], u64)>,
+    out: &mut Vec<u64>,
 ) {
     let (_, name) = named(known, depth, key, around);
     if depth == known.keys.len() {
-        return out.push((members, name));
+        return out.push(name);
     }
-    for group in members.chunk_by(|a, b| a.keys[depth] == b.keys[depth]) {
-        find_leaves(group, known, depth + 1, (group[0].keys[depth], name), out);
+    for inner in groups.chunk_by(|(a, _), (b, _)| a[depth] == b[depth]) {
+        find_leaves(inner, known, depth + 1, (inner[0].0[depth], name), out);
     }
 }
 
-/// Adds the group holding `members` and everything nested in it. Returns its
+/// Adds the group around these innermost ones and everything nested in it. Returns its
 /// index, or `None` if nothing in it is shown.
 fn build(
     out: &mut Layout,
-    members: &[Sorted],
+    groups: &[(Keys, usize)],
     known: &Known,
     (depth, key, parent): (usize, i64, u32),
-    filled: &mut dyn Iterator<Item = Filled>,
+    // Of the innermost groups, and of those right around them.
+    (filled, settled): (
+        &mut dyn Iterator<Item = Filled>,
+        &mut dyn Iterator<Item = Settled>,
+    ),
     seen: &mut [u32],
 ) -> Option<u32> {
     let levels = known.keys.len();
@@ -581,30 +694,27 @@ fn build(
         own.radius
     } else {
         let mut children = Vec::new();
-        for group in members.chunk_by(|a, b| a.keys[depth] == b.keys[depth]) {
-            let key = group[0].keys[depth];
+        for inner in groups.chunk_by(|(a, _), (b, _)| a[depth] == b[depth]) {
+            let key = inner[0].0[depth];
             let place = (depth + 1, key, index);
-            children.extend(build(out, group, known, place, filled, seen));
+            children.extend(build(
+                out,
+                inner,
+                known,
+                place,
+                (&mut *filled, &mut *settled),
+                seen,
+            ));
         }
-        let mut circles: Vec<Circle> = children
-            .iter()
-            .map(|&child| Circle {
-                x: 0.0,
-                y: 0.0,
-                r: out.groups[child as usize].radius * (1.0 + GROUP_MARGIN),
-            })
-            .collect();
-        let old: Vec<Option<Circle>> = children
-            .iter()
-            .map(|&child| {
-                let place = known.places.get(&out.groups[child as usize].name)?;
-                let [x, y, r] = place.map(f64::from);
-                let r = r * (1.0 + GROUP_MARGIN);
-                Some(Circle { x, y, r })
-            })
-            .collect();
-        let _scope = scope("arrange: groups").of(circles.len());
-        let alone = known.inner[depth] && members[0].keys[depth] == NO_KEY && children.len() == 1;
+        let (circles, around) = match depth + 1 == levels {
+            true => settled.next().unwrap_or_default(),
+            false => {
+                let inner = children.iter().map(|child| &out.groups[*child as usize]);
+                let inner: Vec<_> = inner.map(|group| (group.radius, group.name)).collect();
+                settle_inside(&inner, known)
+            }
+        };
+        let alone = known.inner[depth] && groups[0].0[depth] == NO_KEY && children.len() == 1;
         if let (true, [child], [circle]) = (alone, &children[..], &circles[..]) {
             // Nothing is inside of this group. It is as large as its photos need it.
             out.groups[*child as usize].alone = true;
@@ -617,17 +727,11 @@ fn build(
             group.photos = first_photo..last_photo;
             return Some(index);
         }
-        let around = match known.grid {
-            true => Circle {
-                x: 0.0,
-                y: 0.0,
-                r: 1.0,
-            },
-            false => {
-                settle::settle(&mut circles, &old);
-                pack::enclose_steadily(&circles)
-            }
-        };
+        let around = around.unwrap_or(Circle {
+            x: 0.0,
+            y: 0.0,
+            r: 1.0,
+        });
         for (&child, circle) in children.iter().zip(&circles) {
             // As precise as it is saved, so that it is the same after a restart.
             let group = &mut out.groups[child as usize];

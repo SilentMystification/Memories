@@ -121,7 +121,7 @@ Not in it: the time that a GPU takes to draw. "frame: draw" is only the processo
 
 `frame_speed` times drawing on each GPU of the computer at three window sizes, to see how weak a one is enough. `MEMORIES_GPU=intel` leaves only GPUs with that in their name. With no GPU at all, on 4 cloud cores and 1,000 photos: 5 to 7 ms at 1280x720, 11 to 12 ms at 1920x1080, 43 to 45 ms at 3840x2160.
 
-`large_library` makes a library of any size and opens it twice, with the time, the longest frame and the memory of each step. `DETAILS=1` shows what took the time. `LIMITS=1` fails if something took much longer than usual on the cloud machine; it is meant for a million photos.
+`large_library` makes a library of any size and opens it twice, with the time, the longest frame and the memory of each step. `SEARCHES=1` opens it once and only searches. `DETAILS=1` shows what took the time. `LIMITS=1` fails if something took much longer than usual on the cloud machine; it is meant for a million photos.
 
 ## Which computers
 A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is not enough. Compressed textures (BC1) are used if there are any; without them thumbnails need eight times the memory. No old GPU was tried.

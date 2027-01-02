@@ -216,6 +216,23 @@ fn trips_are_what_the_user_made_and_can_have_keywords() {
     ui.engine.search("honeymoon");
     ui.until("the trip", |ui| ui.scene.base.len() == 3);
     assert_eq!(ui.scene.criteria, [Criterion::Day], "grouped as before");
+
+    // What finds the same photos leaves them where they are, and nothing is drawn anew.
+    let before = ui.scene.clone();
+    ui.engine.search("honeym");
+    ui.until("the same", |ui| ui.scene.search == "honeym");
+    assert!(Arc::ptr_eq(&ui.scene.base, &before.base));
+    assert_eq!(ui.scene.number, before.number);
+    // A star is seen, and moves nothing.
+    ui.engine.assign(vec![ids[6]], "Rating", "★★★");
+    ui.until("the star", |ui| ui.scene.glowing.len() == 1);
+    assert!(Arc::ptr_eq(&ui.scene.layout, &before.layout));
+    assert!(ui.scene.changed.is_some());
+    // Other groups or other photos do.
+    group_by(&mut ui, &[Criterion::Year]);
+    assert_eq!((ui.scene.labels.len(), ui.scene.base.len()), (2, 3));
+    ui.engine.assign(vec![ids[0]], "Group", "Paris");
+    ui.until("one more", |ui| ui.scene.base.len() == 4);
 }
 
 #[test]

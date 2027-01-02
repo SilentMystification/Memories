@@ -59,7 +59,10 @@ fn main() {
         let found: usize = found.iter().sum();
         println!("{threads} threads: {search:?} for a photo, {pair:?} for a pair ({found})");
     }
-    for gpu in memories_gpu::Gpu::all_that(|card| !card.software) {
+    let begun = Instant::now();
+    let cards = memories_gpu::Gpu::all_that(|card| !card.software);
+    println!("{} cards opened after {:?}", cards.len(), begun.elapsed());
+    for gpu in cards {
         let begun = Instant::now();
         let Some(mut card) = OnCard::new(&gpu, &index) else {
             println!("{} cannot", gpu.info.name);

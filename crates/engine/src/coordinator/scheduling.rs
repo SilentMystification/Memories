@@ -782,6 +782,7 @@ impl Coordinator {
             bursts: self.preferences.bursts,
             live: self.preferences.live,
             last: self.last_arranged.clone(),
+            before: Some(self.scene.clone()),
             words: self.desk.words(self.gallery.looks()),
         };
         let work = Work::Layout {

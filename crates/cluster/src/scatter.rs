@@ -3,7 +3,7 @@
 use crate::motion::{liveliness, most_tilt, seed, DRIFT, TILT};
 use crate::pack::{self, Circle};
 use crate::pattern::{self, Clumps};
-use crate::{round_up, tight, Filled, Known, Placed, Slot, Sorted};
+use crate::{round_up, tight, Filled, Known, Member, Placed, Slot};
 use memories_core::PhotoId;
 use memories_profile::scope;
 
@@ -20,7 +20,7 @@ const SPARE: usize = 12;
 /// turns the pattern, so that no two groups look the same.
 /// Photos without a saved slot, in order of time, take the lowest free slots, which
 /// usually are outside all others.
-pub(crate) fn fill(members: &[Sorted], name: u64, place: u64, known: &Known) -> Filled {
+pub(crate) fn fill(members: &[Member], name: u64, place: u64, known: &Known) -> Filled {
     let mut new_slots = Vec::new();
     let _scope = scope("arrange: photos").of(members.len());
     let (saved, spacing) = (known.saved, known.spacing);

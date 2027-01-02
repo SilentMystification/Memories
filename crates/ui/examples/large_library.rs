@@ -8,6 +8,7 @@
 //! keeps it for the next time. The first start arranges all photos, the second one finds
 //! their places. `DETAILS=1` shows what took the time, and `LIMITS=1` ends with an error if
 //! something took much longer than it should on the cloud machine with a million photos.
+//! `SEARCHES=1` only starts once and searches.
 
 #[path = "large_library/library.rs"]
 mod library;
@@ -113,7 +114,7 @@ impl App {
             table
                 .lines()
                 .skip(2)
-                .take(14)
+                .take(24)
                 .for_each(|line| println!("    {line}"));
         }
     }
@@ -144,6 +145,7 @@ fn main() {
     let gpu = Gpu::all().into_iter().next().expect("a GPU");
     println!("{count} photos{:>29}{:>12}{:>12}", "time", "memory", "most");
     say("a GPU, nothing else", Instant::now());
+    let only_searches = std::env::var_os("SEARCHES").is_some();
     for start in ["first start", "second start"] {
         let mut app = App::open(&gpu, &data);
         app.until(start, 8.0, |app| {
@@ -152,18 +154,24 @@ fn main() {
         app.until("settled", 20.0, |app| {
             app.now > 5.0 && app.shared.progress().is_idle()
         });
-        let ids = app.viewer.scene().snapshot.photos.id.iter();
-        let some: Vec<PhotoId> = ids.step_by(100).copied().collect();
-        app.shared.give_keyword(some, "Measured");
-        let has = |app: &App| {
-            let values = &app.viewer.scene().snapshot.fields.values;
-            values.iter().any(|value| value.name == "Measured")
-        };
-        app.until("1% of the photos get a keyword", 1.0, has);
-        app.viewer.input(&mut app.shared, Input::Key(Key::Undo));
-        app.until("undone", 1.0, |app| !has(app));
+        if !only_searches {
+            let ids = app.viewer.scene().snapshot.photos.id.iter();
+            let some: Vec<PhotoId> = ids.step_by(100).copied().collect();
+            app.shared.give_keyword(some, "Measured");
+            let has = |app: &App| {
+                let values = &app.viewer.scene().snapshot.fields.values;
+                values.iter().any(|value| value.name == "Measured")
+            };
+            app.until("1% of the photos get a keyword", 1.0, has);
+            app.viewer.input(&mut app.shared, Input::Key(Key::Undo));
+            app.until("undone", 1.0, |app| !has(app));
+        }
         for text in [
+            // The first one reads the paths.
+            "zzzz",
             "ca",
+            // Finds the same.
+            "came",
             "camera 3",
             "family",
             "rome",
@@ -177,7 +185,17 @@ fn main() {
             });
         }
         let start = Instant::now();
+        memories_profile::start();
         drop(app);
         say("closed", start);
+        memories_profile::stop();
+        let table = memories_profile::collect().table();
+        table
+            .lines()
+            .take(8)
+            .for_each(|line| println!("    {line}"));
+        if only_searches {
+            break;
+        }
     }
 }

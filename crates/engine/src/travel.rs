@@ -9,11 +9,11 @@
 
 use crate::search::plain_letters;
 use memories_catalog::{
-    corrected, original, Clock, Columns, Finest, Snapshot, Trip, Value, NO_DATE, NO_DEVICE,
+    corrected, original, Clock, Columns, Finest, Paths, Snapshot, Trip, Value, NO_DATE, NO_DEVICE,
     NO_LOCATION,
 };
 use memories_cluster::Level;
-use memories_core::PhotoId;
+use memories_core::{FolderId, PhotoId};
 use memories_places::kilometers;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -265,6 +265,65 @@ pub(crate) fn with_guesses(mut snapshot: Snapshot) -> Snapshot {
         }
     }
     snapshot
+}
+
+/// The folders of all photos, which are far fewer than the photos.
+#[derive(Default)]
+pub(crate) struct InFolders {
+    /// For each photo, which of `folders` it is in. The first one is for those without a path.
+    pub rows: Vec<u32>,
+    /// The folder of the library, and the folders inside of it, as in the path.
+    pub folders: Vec<(FolderId, String)>,
+}
+
+impl InFolders {
+    /// Kept like [`Located::of`].
+    pub fn of(photos: &Arc<Columns>, paths: &Paths) -> Arc<Self> {
+        type Last = (Weak<Columns>, Weak<Vec<(PhotoId, String)>>, Arc<InFolders>);
+        static LAST: Mutex<Option<Last>> = Mutex::new(None);
+        let last = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        let asked = (Arc::downgrade(photos), Arc::downgrade(paths));
+        if let Some((of, with, folders)) = &*last() {
+            if of.ptr_eq(&asked.0) && with.ptr_eq(&asked.1) {
+                return folders.clone();
+            }
+        }
+        let folders = Arc::new(Self::new(photos, paths));
+        *last() = Some((asked.0, asked.1, folders.clone()));
+        folders
+    }
+
+    fn new(photos: &Columns, paths: &[(PhotoId, String)]) -> Self {
+        let mut out = Self {
+            rows: vec![0; photos.len()],
+            folders: vec![(FolderId(0), String::new())],
+        };
+        let mut numbers: HashMap<(FolderId, &str), u32> = HashMap::new();
+        // Files of the same folder are next to each other, mostly in the order of the photos.
+        let mut last = (None, 0);
+        let mut next = 0;
+        for (photo, path) in paths {
+            let row = match photos.id.get(next) == Some(photo) {
+                true => next,
+                false => match photos.position(*photo) {
+                    Some(row) => row,
+                    None => continue,
+                },
+            };
+            next = row + 1;
+            let inside = path.rsplit_once('/').map_or("", |(folders, _)| folders);
+            let folder = (photos.folder[row], inside);
+            if last.0 != Some(folder) {
+                let number = numbers.entry(folder).or_insert_with(|| {
+                    out.folders.push((folder.0, inside.to_owned()));
+                    out.folders.len() as u32 - 1
+                });
+                last = (Some(folder), *number);
+            }
+            out.rows[row] = last.1;
+        }
+        out
+    }
 }
 
 /// The places of all photos. There are far fewer places than photos, so whoever looks for one

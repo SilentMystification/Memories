@@ -203,9 +203,16 @@ impl Importers {
 
     /// For a search in so many photos.
     pub fn cards_for(&self, photos: usize) -> Cards {
-        /// With fewer, the processor is done before a card is ready.
-        const MANY: usize = 5000;
-        match self.mode != GpuImport::Any && photos < MANY {
+        /// With fewer, the processor is done before a card is ready: to open the cards takes
+        /// half a second to two, and a fast one saves about 10 µs for each photo.
+        const MANY: usize = 50_000;
+        /// The same if something else has opened them already.
+        const MANY_IF_OPEN: usize = 5000;
+        let many = match self.gpus.get() {
+            Some(_) => MANY_IF_OPEN,
+            None => MANY,
+        };
+        match self.mode != GpuImport::Any && photos < many {
             true => Cards::default(),
             false => self.cards(),
         }

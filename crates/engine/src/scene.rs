@@ -21,12 +21,13 @@ use memories_cluster::{
 };
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_profile::scope;
+use memories_scheduler::{each, Crew};
 use memories_thumbdb::{Info, Reader};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::{Index, Range};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// What the base layer needs to draw a photo. Uploaded to the GPU as is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -242,6 +243,8 @@ pub struct Scene {
 pub struct Made {
     copies: Arc<Copies>,
     series: Arc<Series>,
+    /// What decided where the photos are that a search has found: see [`Sum`]. 0 without one.
+    found: u64,
 }
 
 /// One photo of each picture that has several files.
@@ -261,6 +264,10 @@ struct Copies {
     films: Vec<u32>,
     /// `from`, with what the best version of a picture has borrowed from the others.
     photos: Arc<Columns>,
+    /// Of all in `once`, as soon as somebody needs it. See [`brackets::close_ones`].
+    close: OnceLock<Vec<u32>>,
+    timeline: OnceLock<Timeline>,
+    pictures: OnceLock<search::Pictures>,
 }
 
 impl Copies {
@@ -300,8 +307,36 @@ impl Copies {
             live: live.into(),
             films,
             photos: snapshot.photos.clone(),
+            close: OnceLock::new(),
+            timeline: OnceLock::new(),
+            pictures: OnceLock::new(),
         };
         (snapshot, Arc::new(copies))
+    }
+
+    /// Those of `shown` that can be in a series or a burst. What is close among some photos
+    /// is close among all.
+    fn close_ones(&self, shown: &[u32]) -> Vec<u32> {
+        let photos = &self.photos;
+        let all = || brackets::close_ones(photos, &self.once, BURST_GAP);
+        let all = self.close.get_or_init(all);
+        if shown.len() == self.once.len() || all.is_empty() {
+            return all.clone();
+        }
+        let mut is_shown = vec![false; photos.len()];
+        shown.iter().for_each(|row| is_shown[*row as usize] = true);
+        let all = all.iter().copied();
+        all.filter(|row| is_shown[*row as usize]).collect()
+    }
+
+    fn timeline(&self) -> Timeline {
+        let count = || Timeline::count(&self.photos, &self.once);
+        self.timeline.get_or_init(count).clone()
+    }
+
+    fn pictures(&self) -> search::Pictures {
+        let of = || search::Pictures::of(self.photos.len(), &self.once, &self.versions);
+        self.pictures.get_or_init(of).clone()
     }
 }
 
@@ -328,18 +363,17 @@ impl Series {
         shown: Vec<u32>,
         marks: &Arc<HashMap<PhotoId, Mark>>,
         (bursts_wanted, all): (bool, bool),
-        last: Option<&Scene>,
+        last: &[Option<&Scene>],
     ) -> Arc<Self> {
-        let known = last
-            .and_then(|last| last.made.as_ref())
-            .map(|made| &made.series);
+        let known = last.iter().flatten().filter_map(|last| last.made.as_ref());
+        let mut known = known.map(|made| &made.series);
         let same = |known: &&Arc<Self>| {
             Arc::ptr_eq(&known.copies, copies)
                 && (known.bursts_wanted, known.all) == (bursts_wanted, all)
                 && known.shown == shown
                 && known.marks == *marks
         };
-        if let Some(known) = known.filter(same) {
+        if let Some(known) = known.find(same) {
             return known.clone();
         }
         let photos = &copies.photos;
@@ -358,7 +392,7 @@ impl Series {
         // Always, because each photo of a series is only a part of the picture.
         let mut close = match all {
             true => Vec::new(),
-            false => brackets::close_ones(photos, &once, BURST_GAP),
+            false => copies.close_ones(&once),
         };
         let (brackets, mut others) = match all {
             true => Default::default(),
@@ -700,6 +734,8 @@ pub(crate) struct Request {
     pub live: bool,
     /// The last one with everything in it. What would be the same is used again.
     pub last: Option<Arc<Scene>>,
+    /// What the window shows now. The next letter of a search often finds the same.
+    pub before: Option<Arc<Scene>>,
     /// What was read in photos.
     pub words: Arc<Words>,
 }
@@ -730,9 +766,9 @@ impl Sum {
     }
 
     /// Everything that [`layout`] reads, except where photos and groups were before: from
-    /// there on, it would put them there again.
+    /// there on, it would put them there again. Without `photos` only for the same ones.
     fn of(
-        photos: &Columns,
+        photos: Option<&Columns>,
         (fields, places, trips): (&[Field], &PlaceKeys, &[i64]),
         // The devices with the names of the user, if grouping reads them.
         named: &[u32],
@@ -759,23 +795,25 @@ impl Sum {
             );
         }
         sum.all(shown.iter().map(|&row| row.into()));
-        sum.all(photos.id.iter().map(|id| id.0));
-        sum.all(photos.taken.iter().map(|&taken| taken as u64));
-        sum.all(photos.device.iter().map(|&device| device.into()));
+        if let Some(photos) = photos {
+            sum.all(photos.id.iter().map(|id| id.0));
+            sum.all(photos.taken.iter().map(|&taken| taken as u64));
+            sum.all(photos.device.iter().map(|&device| device.into()));
+            sum.all(photos.folder.iter().map(|folder| folder.0 as u64));
+            if criteria.contains(&Criterion::Folder) {
+                sum.all(photos.directory.iter().map(|&key| key as u64));
+            }
+            let sizes = photos.width.iter().zip(&photos.height);
+            sum.all(sizes.map(|(&width, &height)| (width as u64) << 32 | height as u64));
+            if criteria.contains(&Criterion::Import) {
+                sum.all(photos.import.iter().map(|&id| id.into()));
+            }
+            if criteria.iter().any(|criterion| criterion.is_created()) {
+                sum.all(photos.created.iter().map(|&at| at as u64));
+            }
+        }
         sum.all(named.iter().map(|&device| device.into()));
-        sum.all(photos.folder.iter().map(|folder| folder.0 as u64));
-        if criteria.contains(&Criterion::Folder) {
-            sum.all(photos.directory.iter().map(|&key| key as u64));
-        }
-        let sizes = photos.width.iter().zip(&photos.height);
-        sum.all(sizes.map(|(&width, &height)| (width as u64) << 32 | height as u64));
         sum.all(trips.iter().map(|&key| key as u64));
-        if criteria.contains(&Criterion::Import) {
-            sum.all(photos.import.iter().map(|&id| id.into()));
-        }
-        if criteria.iter().any(|criterion| criterion.is_created()) {
-            sum.all(photos.created.iter().map(|&at| at as u64));
-        }
         for (level, keys) in places {
             if criteria.contains(&Criterion::Location(*level)) {
                 sum.all(keys.iter().map(|&key| key as u64));
@@ -879,6 +917,7 @@ pub(crate) fn build(
         bursts,
         live,
         last,
+        before,
         words,
     } = request;
     let duplicates = duplicates.as_deref().map(Vec::as_slice);
@@ -929,7 +968,7 @@ pub(crate) fn build(
     drop(step);
     let searching = !all && !search.trim().is_empty();
     let step = scope("layout: timeline").of(once.len());
-    let mut timeline = Timeline::count(&photos, &once);
+    let mut timeline = copies.timeline();
     drop(step);
     let (mut hints, mut partly) = (Vec::new(), false);
     if searching {
@@ -938,7 +977,7 @@ pub(crate) fn build(
             rows: found,
             hints: names,
             partly: some,
-        } = search::find_once(facts, files, &search, &once, versions);
+        } = search::find_once(facts, files, &search, copies.pictures());
         (hints, partly) = (names, some);
         // A picture is found with any of its files.
         let mut found = found;
@@ -948,11 +987,12 @@ pub(crate) fn build(
         }
         once.retain(|row| found[*row as usize]);
     }
-    let series = Series::of(&copies, once, &marks, (bursts, all), last.as_deref());
+    let known = [last.as_deref(), before.as_deref()];
+    let series = Series::of(&copies, once, &marks, (bursts, all), &known);
     let (once, others) = (&series.once, &series.others);
     let (numbers, brackets) = (series.numbers, series.brackets.clone());
     let bursts = series.bursts.clone();
-    let finish = |scene: &mut Scene| {
+    let finish = |scene: &mut Scene, last: Option<&Scene>| {
         scene.spacing = spacing;
         scene.places = located.clone();
         scene.words = words.clone();
@@ -960,7 +1000,7 @@ pub(crate) fn build(
         scene.spots = spots.clone();
         scene.today = today;
         scene.live = copies.live.clone();
-        set_marks(scene, marks.clone(), grouped.clone(), last.as_deref());
+        set_marks(scene, marks.clone(), grouped.clone(), last);
     };
     let step = scope("layout: arrange").of(once.len());
     let mut arranged = 0;
@@ -986,13 +1026,17 @@ pub(crate) fn build(
     };
     let own = shape(crate::MAIN_VIEW);
     let style = (share, own);
+    let sum = |photos: Option<&Columns>| {
+        let other = (&fields[..], &*located, &trip_keys[..]);
+        let named = devices.as_deref().unwrap_or_default();
+        Sum::of(photos, other, named, once, &criteria, (spacing, own))
+    };
+    let found = if searching { sum(None) } else { 0 };
     let layout = match duplicates {
         // Close together, and without a trace in the places that are remembered.
         None if searching => Default::default(),
         None => {
-            let other = (&fields[..], &*located, &trip_keys[..]);
-            let named = devices.as_deref().unwrap_or_default();
-            arranged = Sum::of(&photos, other, named, once, &criteria, (spacing, own));
+            arranged = sum(Some(&photos));
             match last.as_ref().filter(|last| last.arranged == arranged) {
                 Some(last) => last.layout.clone(),
                 None => 'made: {
@@ -1033,7 +1077,7 @@ pub(crate) fn build(
                 (epoch, None),
                 (share, shape(*id)),
             );
-            finish(&mut scene);
+            finish(&mut scene, None);
             (*id, Arc::new(scene))
         })
         .collect();
@@ -1059,14 +1103,26 @@ pub(crate) fn build(
         .collect();
     drop(step);
     let _scope = scope("layout: scene");
+    // The same photos were found before, and would be at the same places.
+    let same = |before: &&Arc<Scene>| {
+        let made = before.made.as_ref();
+        let same = |made: &&Arc<Made>| made.found == found && Arc::ptr_eq(&made.copies, &copies);
+        searching && before.epoch == epoch && made.filter(same).is_some()
+    };
+    let before = before.as_ref().filter(same);
     let mut scene = if searching {
-        let found = View {
-            title: "Found".into(),
-            photos: once.iter().map(|&row| photos.id[row as usize]).collect(),
-            value: None,
-            criteria,
-        };
-        view_scene(facts, shown, &best, &found, (epoch, Some(&timeline)), style)
+        let drawing = (epoch, Some(&timeline));
+        match before {
+            Some(before) => {
+                let base = Some((before.base.clone(), before.near.clone()));
+                let layout = before.layout.clone();
+                assemble(facts, criteria, layout, base, None, FOUND, drawing)
+            }
+            None => {
+                let of = (once.clone(), &criteria[..], FOUND);
+                arranged_scene(facts, &best, of, drawing, style)
+            }
+        }
     } else {
         let same = |last: &&Arc<Scene>| {
             arranged > 0 && last.arranged == arranged && last.timeline.first == timeline.first
@@ -1079,13 +1135,14 @@ pub(crate) fn build(
     };
     scene.arranged = arranged;
     let same = |last: &&Arc<Scene>| arranged > 0 && last.arranged == arranged;
-    timeline.order = match last.as_ref().filter(same) {
+    let same = before.or(last.as_ref().filter(same));
+    timeline.order = match same {
         Some(last) => last.timeline.order.clone(),
         None => timeline::order(&photos, &scene.layout),
     };
     scene.timeline = timeline;
     scene.later = Arc::new(travel::later(&scene.snapshot, &copies.once));
-    finish(&mut scene);
+    finish(&mut scene, same.map(|same| &**same));
     scene.search = if searching { search } else { String::new() };
     (scene.hints, scene.partly) = (hints, partly);
     scene.numbers = numbers;
@@ -1094,6 +1151,7 @@ pub(crate) fn build(
     scene.made = Some(Arc::new(Made {
         copies: copies.clone(),
         series: series.clone(),
+        found,
     }));
     if !all {
         scene.add_troubles(versions);
@@ -1141,16 +1199,15 @@ fn best_versions(versions: &HashMap<u32, Vec<u32>>) -> HashMap<u32, u32> {
         .collect()
 }
 
+/// `last` has the same photos at the same places.
 fn set_marks(
     scene: &mut Scene,
     marks: Arc<HashMap<PhotoId, Mark>>,
     grouped: Arc<Grouped>,
     last: Option<&Scene>,
 ) {
-    let arranged = scene.arranged;
-    let same = |last: &&Scene| arranged > 0 && last.arranged == arranged;
     let equal = |last: &&Scene| last.marks == marks && last.grouped == grouped;
-    if let Some(last) = last.filter(same).filter(equal) {
+    if let Some(last) = last.filter(equal) {
         (scene.marks, scene.base) = (last.marks.clone(), last.base.clone());
         scene.grouped = last.grouped.clone();
         scene.colored = last.colored.clone();
@@ -1170,15 +1227,32 @@ fn set_marks(
         let shown: Vec<Option<u32>> = shown.collect();
         let mut colored: HashMap<u32, u32> = HashMap::new();
         let base = Arc::make_mut(&mut scene.base);
-        for (photo, placed) in base.iter_mut().zip(&scene.layout.photos) {
-            let shown = shown.get(photo.group as usize).copied().flatten();
-            let group = shown.or(grouped.of(placed.row));
-            if let Some(group) = group {
-                *colored.entry(group).or_default() += 1;
+        /// Photos that one thread looks at at a time.
+        const AT_ONCE: usize = 1 << 15;
+        let parts = base.chunks_mut(AT_ONCE);
+        let parts = parts.zip(scene.layout.photos.chunks(AT_ONCE));
+        let parts: Vec<_> = parts.map(Mutex::new).collect();
+        let crew = Crew::take(2).filter(|_| parts.len() > 2);
+        let threads = crew.as_ref().map_or(1, Crew::threads);
+        let counts = each(threads, &parts, |part| {
+            let mut colored: HashMap<u32, u32> = HashMap::new();
+            let mut part = part.lock().unwrap_or_else(PoisonError::into_inner);
+            let (base, placed) = &mut *part;
+            for (photo, placed) in base.iter_mut().zip(placed.iter()) {
+                let shown = shown.get(photo.group as usize).copied().flatten();
+                let group = shown.or(grouped.of(placed.row));
+                if let Some(group) = group {
+                    *colored.entry(group).or_default() += 1;
+                }
+                let slot = grouped.slot_of(group);
+                let mark = marks.get(&id[placed.row as usize]);
+                photo.set_marks(mark, slot);
             }
-            let slot = grouped.slot_of(group);
-            let mark = marks.get(&id[placed.row as usize]);
-            photo.set_marks(mark, slot);
+            colored
+        });
+        drop((parts, crew));
+        for (group, count) in counts.into_iter().flatten() {
+            *colored.entry(group).or_default() += count;
         }
         let mut colored: Vec<(u32, u32)> = colored.into_iter().collect();
         colored.sort_unstable_by_key(|(group, count)| (std::cmp::Reverse(*count), *group));
@@ -1189,8 +1263,7 @@ fn set_marks(
     (scene.marks, scene.grouped) = (marks, grouped);
     static NUMBERS: AtomicU64 = AtomicU64::new(1);
     scene.number = NUMBERS.fetch_add(1, Relaxed);
-    let changed = last.filter(same);
-    let changed = changed.and_then(|last| Changed::between(last, scene));
+    let changed = last.and_then(|last| Changed::between(last, scene));
     scene.changed = changed.map(Arc::new);
 }
 
@@ -1312,11 +1385,28 @@ fn view_scene(
         .collect();
     rows.sort_unstable();
     rows.dedup();
+    let of = (rows, &view.criteria[..], view.title.as_str());
+    arranged_scene(facts, best, of, drawing, style)
+}
+
+/// The name of the group around all that a search has found.
+const FOUND: &str = "Found";
+
+/// Of some photos, whose rows are ascending.
+fn arranged_scene(
+    facts: Facts,
+    best: &HashMap<u32, u32>,
+    (rows, criteria, title): (Vec<u32>, &[Criterion], &str),
+    drawing: (u32, Option<&Timeline>),
+    style: (f64, Option<Shape>),
+) -> Scene {
+    let snapshot = facts.snapshot;
+    let photos = &snapshot.photos;
     fn pick<T: Copy>(column: &impl Index<usize, Output = T>, rows: &[u32]) -> Vec<T> {
         rows.iter().map(|&row| column[row as usize]).collect()
     }
     let (id, taken) = (pick(&photos.id, &rows), pick(&photos.taken, &rows));
-    let named = devices_for(snapshot, best, &view.criteria);
+    let named = devices_for(snapshot, best, criteria);
     let device = match &named {
         Some(named) => pick(named, &rows),
         None => pick(&photos.device, &rows),
@@ -1325,17 +1415,17 @@ fn view_scene(
     let (width, height) = (pick(&photos.width, &rows), pick(&photos.height, &rows));
     let located = facts.places.iter();
     let located: PlaceKeys = located
-        .filter(|(level, _)| view.criteria.contains(&Criterion::Location(*level)))
+        .filter(|(level, _)| criteria.contains(&Criterion::Location(*level)))
         .map(|(level, keys)| (*level, pick(keys, &rows)))
         .collect();
-    let mut trip_keys = trip_keys(&view.criteria, snapshot);
+    let mut trip_keys = trip_keys(criteria, snapshot);
     if !trip_keys.is_empty() {
         trip_keys = pick(&trip_keys, &rows);
     }
     let imports = pick(&photos.import, &rows);
     let created = pick(&photos.created, &rows);
     let directory = pick(&photos.directory, &rows);
-    let mut fields = used_fields(facts, &view.criteria, best);
+    let mut fields = used_fields(facts, criteria, best);
     for field in &mut fields {
         // Both are sorted, so this keeps the order.
         let members = field.members.iter().filter_map(|&(row, value)| {
@@ -1360,13 +1450,12 @@ fn view_scene(
         copies: &[],
     };
     let all: Vec<u32> = (0..rows.len() as u32).collect();
-    let mut layout = passing(input, &all, &view.criteria, style);
+    let mut layout = passing(input, &all, criteria, style);
     for placed in &mut layout.photos {
         placed.row = rows[placed.row as usize];
     }
-    let criteria = view.criteria.clone();
     let layout = Arc::new(layout);
-    assemble(facts, criteria, layout, None, None, &view.title, drawing)
+    assemble(facts, criteria.to_vec(), layout, None, None, title, drawing)
 }
 
 /// An arrangement of which nothing is remembered: a grid, or a cloud with this spacing.
@@ -1388,7 +1477,7 @@ fn passing(
 
 /// The user waits for it. On this thread only if something else has the processors.
 fn on_all_processors<T>(work: impl FnOnce(memories_cluster::Run) -> T) -> T {
-    let crew = memories_scheduler::Crew::take(2);
+    let crew = Crew::take(2);
     work(&|count, run| match &crew {
         Some(crew) => crew.split(count, run),
         None => (0..count).for_each(run),
@@ -1783,13 +1872,22 @@ fn assemble(
         })
         .collect();
     let new = || {
+        /// Photos that one thread makes at a time.
+        const AT_ONCE: usize = 1 << 13;
         let leaves = (0..layout.groups.len()).filter(|&i| layout.is_leaf(i as u32));
-        leaves
-            .flat_map(|i| {
-                let photos = layout.groups[i].photos.clone();
-                photos.map(move |photo| (i, photo as usize))
-            })
-            .map(|(i, photo)| {
+        let parts = leaves.flat_map(|i| {
+            let Range { start, end } = layout.groups[i].photos;
+            let starts = (start as usize..end as usize).step_by(AT_ONCE);
+            starts.map(move |from| (i, from..(from + AT_ONCE).min(end as usize)))
+        });
+        let parts: Vec<(usize, Range<usize>)> = parts.collect();
+        // Few are done before other threads have begun.
+        let many = layout.photos.len() > 4 * AT_ONCE;
+        let crew = Crew::take(2).filter(|_| many);
+        let threads = crew.as_ref().map_or(1, Crew::threads);
+        let parts = each(threads, &parts, |(i, part)| {
+            let of = part.clone().map(|photo| {
+                let i = *i;
                 let (group, placed) = (&layout.groups[i], &layout.photos[photo]);
                 let row = placed.row as usize;
                 let (w, h) = (photos.width[row].max(1), photos.height[row].max(1));
@@ -1810,8 +1908,10 @@ fn assemble(
                     group: i as u32,
                     seed: memories_cluster::seed(photos.id[row]),
                 }
-            })
-            .collect()
+            });
+            of.collect::<Vec<_>>()
+        });
+        parts.concat()
     };
     let (base, near) = base.unwrap_or_else(|| {
         let base: Vec<BasePhoto> = new();
@@ -2044,7 +2144,13 @@ mod tests {
             };
             let close = brackets::close_ones(&photos, &all, BURST_GAP);
             assert!(span < 3000 || close.len() < all.len());
-            assert!(find(all.clone()) == find(close), "round {round}");
+            let found = find(close);
+            assert!(find(all.clone()) == found, "round {round}");
+            // A search needs only those of all photos that it has found.
+            let every: Vec<u32> = (0..count as u32).collect();
+            let mut close = brackets::close_ones(&photos, &every, BURST_GAP);
+            close.retain(|row| all.contains(row));
+            assert!(find(close) == found, "round {round}");
         }
     }
     use memories_catalog::{shot_name, Kind};
@@ -2065,9 +2171,15 @@ mod tests {
         let marks = Arc::new(HashMap::new());
         let make = |snapshot: Snapshot, marks: &Arc<_>, bursts, last: Option<&Scene>| {
             let (_, copies) = Copies::of(snapshot, true, last);
-            let series = Series::of(&copies, copies.once.clone(), marks, (bursts, false), last);
+            let once = copies.once.clone();
+            let series = Series::of(&copies, once, marks, (bursts, false), &[last]);
+            let found = 0;
             Scene {
-                made: Some(Arc::new(Made { copies, series })),
+                made: Some(Arc::new(Made {
+                    copies,
+                    series,
+                    found,
+                })),
                 ..Default::default()
             }
         };

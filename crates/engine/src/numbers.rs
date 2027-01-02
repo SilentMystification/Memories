@@ -3,6 +3,7 @@
 use crate::Mark;
 use memories_catalog::{Columns, Role, NO_DATE, NO_DEVICE};
 use memories_core::PhotoId;
+use memories_scheduler::{each, Crew};
 use std::collections::HashMap;
 
 /// Of the photos in a [`crate::Scene`]: the whole library, or what was found in it.
@@ -33,6 +34,14 @@ pub struct Numbers {
 /// One of this many photos may be left out at each end of the years.
 const ODD: usize = 100;
 
+/// Of some photos. Most that are the same as the one before are left out.
+#[derive(Default)]
+struct Seen {
+    devices: Vec<u32>,
+    taken: Vec<i64>,
+    days: Vec<i64>,
+}
+
 impl Numbers {
     /// `once` has a row for each picture, and `versions` all rows of those that have
     /// several, the best first.
@@ -42,8 +51,58 @@ impl Numbers {
         versions: &HashMap<u32, Vec<u32>>,
         marks: &HashMap<PhotoId, Mark>,
     ) -> Self {
+        /// Pictures that one thread counts at a time.
+        const AT_ONCE: usize = 1 << 15;
+        let parts: Vec<&[u32]> = once.chunks(AT_ONCE).collect();
+        let crew = Crew::take(2).filter(|_| parts.len() > 2);
+        let threads = crew.as_ref().map_or(1, Crew::threads);
+        let parts = each(threads, &parts, |once| {
+            Self::count_part(photos, once, versions, marks)
+        });
         let mut out = Self::default();
-        let (mut devices, mut taken) = (Vec::new(), Vec::new());
+        let (mut devices, mut taken, mut days) = (Vec::new(), Vec::new(), Vec::new());
+        for (part, mut own) in parts {
+            out.photos += part.photos;
+            out.videos += part.videos;
+            out.copies += part.copies;
+            out.size += part.size;
+            out.copies_size += part.copies_size;
+            out.rated += part.rated;
+            devices.append(&mut own.devices);
+            taken.append(&mut own.taken);
+            days.append(&mut own.days);
+        }
+        devices.sort_unstable();
+        devices.dedup();
+        out.devices = devices.len() as u32;
+        if !taken.is_empty() {
+            let odd = taken.len() / ODD;
+            let ends = [odd, taken.len() - 1 - odd];
+            out.years = Some(ends.map(|at| {
+                let (_, at, _) = taken.select_nth_unstable(at);
+                memories_cluster::year(*at)
+            }));
+        }
+        days.sort_unstable();
+        days.dedup();
+        out.days = days.len() as u32;
+        out
+    }
+
+    /// What can be added up for some of them, and the rest.
+    fn count_part(
+        photos: &Columns,
+        once: &[u32],
+        versions: &HashMap<u32, Vec<u32>>,
+        marks: &HashMap<PhotoId, Mark>,
+    ) -> (Self, Seen) {
+        let mut out = Self::default();
+        let mut seen_in = Seen::default();
+        let Seen {
+            devices,
+            taken,
+            days,
+        } = &mut seen_in;
         for &best in once {
             let row = best as usize;
             let rows = versions
@@ -71,19 +130,20 @@ impl Numbers {
             }
             let mark = marks.get(&photos.id[row]);
             out.rated += mark.is_some_and(|mark| mark.stars > 0) as u64;
-            devices.extend(Some(photos.device[row]).filter(|device| *device != NO_DEVICE));
-            taken.extend(Some(photos.taken[row]).filter(|taken| *taken != NO_DATE));
+            // Most are the same as the one before.
+            let device = photos.device[row];
+            if device != NO_DEVICE && devices.last() != Some(&device) {
+                devices.push(device);
+            }
+            let at = photos.taken[row];
+            if at != NO_DATE {
+                taken.push(at);
+                let day = at.div_euclid(86_400);
+                if days.last() != Some(&day) {
+                    days.push(day);
+                }
+            }
         }
-        devices.sort_unstable();
-        devices.dedup();
-        out.devices = devices.len() as u32;
-        taken.sort_unstable();
-        let odd = taken.len() / ODD;
-        let ends = taken.get(odd).zip(taken.iter().nth_back(odd));
-        out.years = ends.map(|(first, last)| [first, last].map(|at| memories_cluster::year(*at)));
-        taken.iter_mut().for_each(|at| *at = at.div_euclid(86_400));
-        taken.dedup();
-        out.days = taken.len() as u32;
-        out
+        (out, seen_in)
     }
 }
