@@ -74,7 +74,7 @@ impl Catalog {
     /// Remembers what a search has found, instead of what earlier ones did. What the user has
     /// said stays.
     pub fn set_possible(&self, found: Vec<(PhotoId, PhotoId, u8)>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             w.db.execute("DELETE FROM pair WHERE same IS NULL", [])?;
             let mut all = (*w.state.photos.pairs).clone();
             all.retain(|_, pair| pair.same.is_some());

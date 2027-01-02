@@ -38,7 +38,7 @@ impl Catalog {
     /// When files were made, in seconds since 1970 in UTC, or `None` if a file does not
     /// say. Kept as the time of this computer, like the dates of photos.
     pub fn set_created(&self, found: Vec<(PhotoId, Option<i64>)>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             let sql = "UPDATE photo SET created = COALESCE(
                            CAST(strftime('%s', ?1, 'unixepoch', 'localtime') AS INTEGER), ?2)
                        WHERE id = ?3 RETURNING created";

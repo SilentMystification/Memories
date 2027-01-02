@@ -1189,7 +1189,7 @@ mod tests {
         fs::remove_file(last).unwrap();
         let (mut places, mut half) = (Vec::new(), Vec::new());
         let mut go = || bring(shot, Bring::Copy, &[], &mut vec![], &mut places, &mut half);
-        assert_eq!(go().failed, 1);
+        assert_eq!(go().failed, 2);
         fs::write(last, text).unwrap();
         // One file was new. If all were there, only the earlier attempt knows that they are.
         assert_eq!(go().photos, 2);

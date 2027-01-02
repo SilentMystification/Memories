@@ -124,7 +124,7 @@ impl Catalog {
     /// Nothing is added at the moment, where `now` is the time as in [`Import::at`]. What
     /// comes from now on is another import.
     pub fn finish_imports(&self, now: i64) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             w.batches.clear();
             let open = {
                 let mut open =

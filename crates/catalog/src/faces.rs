@@ -209,7 +209,7 @@ impl Catalog {
     /// Stores the faces of photos instead of those known before, and returns their numbers in
     /// the same order. What the user said about a face stays with the one at the same place.
     pub fn set_faces(&self, looked: Vec<Looked>) -> Reply<Vec<Vec<u32>>> {
-        self.command(move |w| {
+        self.found(move |w| {
             let mut out = Vec::with_capacity(looked.len());
             let mut all = w.state.photos.faces.clone();
             let known = Arc::make_mut(&mut all);

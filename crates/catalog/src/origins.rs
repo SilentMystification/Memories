@@ -83,7 +83,7 @@ impl Catalog {
     /// Says for files that were copied or moved, each as where it is now and the directory
     /// that it was in.
     pub fn came_from(&self, files: Vec<(PathBuf, PathBuf)>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             let folders = w.state.folders.clone();
             let mut known = w.state.photos.origins.clone();
             for (now, before) in &files {

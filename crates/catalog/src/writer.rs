@@ -296,7 +296,12 @@ impl<T> Reply<T> {
     }
 }
 
-type Command = Box<dyn FnOnce(&mut Writer) -> Finish + Send>;
+struct Command {
+    run: Box<dyn FnOnce(&mut Writer) -> Finish + Send>,
+    /// The user has said it, and nothing could find it again. It is on the disk, and not only
+    /// on its way there, before anybody hears that it was saved.
+    lasting: bool,
+}
 /// Sends the reply, given the result of the shared transaction.
 type Finish = Box<dyn FnOnce(&Result<(), Error>)>;
 
@@ -435,9 +440,9 @@ impl Catalog {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
-        // With WAL this can lose the last commits in a power cut, but cannot
-        // damage the file. A rescan finds the lost photos again.
-        db.pragma_update(None, "synchronous", "NORMAL")?;
+        // Without it, macOS only hands the data to the disk, which may still lose it. Used at
+        // each sync; see `Writer::run` for when that is.
+        db.pragma_update(None, "fullfsync", true)?;
         db.pragma_update(None, "foreign_keys", true)?;
         let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match format {
@@ -501,12 +506,30 @@ impl Catalog {
             .clone()
     }
 
+    /// For what the user said.
     pub(crate) fn command<T: Send + 'static>(
         &self,
         run: impl FnOnce(&mut Writer) -> Result<T, Error> + Send + 'static,
     ) -> Reply<T> {
+        self.send(true, run)
+    }
+
+    /// For what was found out about files, and is found again if a power failure takes it. So
+    /// it is saved without waiting for the disk, which an import would do all the time.
+    pub(crate) fn found<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&mut Writer) -> Result<T, Error> + Send + 'static,
+    ) -> Reply<T> {
+        self.send(false, run)
+    }
+
+    fn send<T: Send + 'static>(
+        &self,
+        lasting: bool,
+        run: impl FnOnce(&mut Writer) -> Result<T, Error> + Send + 'static,
+    ) -> Reply<T> {
         let (reply, receiver) = channel();
-        let command: Command = Box::new(move |writer| {
+        let run = Box::new(move |writer: &mut Writer| -> Finish {
             let result = writer.isolated(run);
             Box::new(move |commit| {
                 let _ = reply.send(commit.clone().and(result));
@@ -514,7 +537,7 @@ impl Catalog {
         });
         if let Some(commands) = &self.commands {
             // If the writer is gone the reply channel closes, which `wait` reports.
-            let _ = commands.send(command);
+            let _ = commands.send(Command { run, lasting });
         }
         Reply(receiver)
     }
@@ -536,7 +559,7 @@ impl Catalog {
     }
 
     pub fn set_folder_offline(&self, folder: FolderId, offline: bool) -> Reply<()> {
-        self.command(move |w| w.set_folder("offline", folder, offline))
+        self.found(move |w| w.set_folder("offline", folder, offline))
     }
 
     /// Tells where a folder is now. Its photos keep their relative paths.
@@ -559,7 +582,7 @@ impl Catalog {
 
     /// Remembers which disk a folder is on.
     pub fn set_folder_volume(&self, folder: FolderId, volume: Option<OnVolume>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             let path = volume.as_ref().map(|v| unicode(&v.path)).transpose()?;
             let id = volume.as_ref().map(|v| &v.id);
             let sql = "UPDATE folder SET volume = ?1, volume_path = ?2 WHERE id = ?3";
@@ -578,7 +601,7 @@ impl Catalog {
     /// places: two disks may have swapped their letters. Returns whether it was
     /// done. `false` means that the place belongs to another folder.
     pub fn follow_volume(&self, folder: FolderId, path: PathBuf) -> Reply<bool> {
-        self.command(move |w| {
+        self.found(move |w| {
             let folders = &w.state.folders;
             let own = folders.iter().position(|f| f.id == folder);
             let own = own.ok_or(Error::NotFound)?;
@@ -658,7 +681,7 @@ impl Catalog {
 
     /// Adds photos, or updates those already known by path, keeping their IDs.
     pub fn put_photos(&self, folder: FolderId, photos: Vec<NewPhoto>) -> Reply<Vec<PhotoId>> {
-        self.command(move |w| w.put_photos(folder, &photos, None))
+        self.found(move |w| w.put_photos(folder, &photos, None))
     }
 
     /// The same, and new ones belong to an import.
@@ -668,7 +691,7 @@ impl Catalog {
         photos: Vec<NewPhoto>,
         batch: Batch,
     ) -> Reply<Vec<PhotoId>> {
-        self.command(move |w| w.put_photos(folder, &photos, Some(batch)))
+        self.found(move |w| w.put_photos(folder, &photos, Some(batch)))
     }
 
     /// Marks files of a folder as missing or present. Photos that have moved
@@ -679,7 +702,7 @@ impl Catalog {
         files: Vec<FileRecord>,
         missing: bool,
     ) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             let mut update = w.db.prepare_cached(
                 "UPDATE photo SET missing = ?1 WHERE id = ?2 AND folder = ?3 AND path = ?4",
             )?;
@@ -704,7 +727,7 @@ impl Catalog {
     /// and thumbnails. Returns for each whether it was done; false means that
     /// the photo or the new place was taken in the meantime.
     pub fn relink(&self, links: Vec<Relink>) -> Reply<Vec<bool>> {
-        self.command(move |w| {
+        self.found(move |w| {
             let mut update = w.db.prepare_cached(
                 "UPDATE OR IGNORE photo
                  SET folder = ?1, path = ?2, modified = ?3, missing = 0
@@ -763,7 +786,7 @@ impl Catalog {
         &self,
         files: Vec<(PhotoId, ContentHash, FolderId, RawFile)>,
     ) -> Reply<Vec<bool>> {
-        self.command(move |w| {
+        self.found(move |w| {
             let mut update = w.db.prepare_cached(
                 "UPDATE photo SET raw_folder = ?2, raw_path = ?3, raw_modified = ?4
                  WHERE id = ?1 AND raw_hash = ?5",
@@ -785,7 +808,7 @@ impl Catalog {
 
     /// Stores the hash of a photo's RAW file, unless that file is another now.
     pub fn set_raw_hash(&self, photo: PhotoId, raw: RawFile, hash: ContentHash) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             w.db.execute(
                 "UPDATE photo SET raw_hash = ?1
                  WHERE id = ?2 AND raw_path = ?3 AND raw_size = ?4 AND raw_modified = ?5",
@@ -803,7 +826,7 @@ impl Catalog {
 
     /// Stores descriptions of pictures, for finding copies.
     pub fn set_fingerprints(&self, prints: Vec<(PhotoId, u128)>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             let sql = "UPDATE photo SET fingerprint = ?1 WHERE id = ?2";
             let mut update = w.db.prepare_cached(sql)?;
             for (photo, print) in &prints {
@@ -822,7 +845,7 @@ impl Catalog {
     /// Remembers which photos are copies of the same picture, instead of all
     /// sets known before. Returns whether anything is different now.
     pub fn set_pictures(&self, sets: Vec<Vec<PhotoId>>) -> Reply<bool> {
-        self.command(move |w| {
+        self.found(move |w| {
             let mut pictures = HashMap::new();
             for set in &sets {
                 let first = set.first().map_or(0, |photo| photo.0);
@@ -853,7 +876,7 @@ impl Catalog {
     /// Remembers which files are damaged. Does nothing for files that changed in
     /// the meantime, or about which something else was found out.
     pub fn set_conditions(&self, found: Vec<Found>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             let sql = "UPDATE photo SET condition = ?1
                        WHERE id = ?2 AND source_key = ?3 AND condition = ?4";
             let mut update = w.db.prepare_cached(sql)?;
@@ -879,7 +902,7 @@ impl Catalog {
     /// new version of a file is no longer taken for a copy of what the old one
     /// was.
     pub fn set_hashes(&self, hashes: Vec<(PhotoId, u64, ContentHash)>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             let mut update = w
                 .db
                 .prepare_cached("UPDATE photo SET hash = ?1 WHERE id = ?2 AND source_key = ?3")?;
@@ -912,7 +935,7 @@ impl Catalog {
     /// Saves where photos sit within their cluster. `layout` names the ordered
     /// criteria the positions belong to.
     pub fn save_slots(&self, layout: String, slots: Vec<(PhotoId, u64, u32)>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             note_layout(&w.db, &layout)?;
             let sql = "SELECT id FROM layout WHERE name = ?1";
             let layout: i64 = w.db.query_row(sql, [layout], |r| r.get(0))?;
@@ -945,7 +968,7 @@ impl Catalog {
 
     /// Saves where the groups of a layout are, in a form of the caller's choice.
     pub fn save_places(&self, layout: String, data: Vec<u8>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             note_layout(&w.db, &layout)?;
             let sql = "INSERT OR REPLACE INTO place (layout, data) VALUES (?1, ?2)";
             w.db.prepare_cached(sql)?.execute(params![layout, data])?;
@@ -956,7 +979,7 @@ impl Catalog {
     /// Notes that these layouts are shown on a day, and forgets what was saved for others
     /// that were not shown for half a year.
     pub fn use_layouts(&self, layouts: Vec<String>, day: i64) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             for layout in &layouts {
                 note_layout(&w.db, layout)?;
                 let sql = "UPDATE layout SET used = ?2 WHERE name = ?1";
@@ -1187,7 +1210,7 @@ impl Catalog {
     /// Stores what another look at files has found, unless they have changed since
     /// `source_key` was theirs.
     pub fn set_located(&self, found: Vec<Located>) -> Reply<()> {
-        self.command(move |w| {
+        self.found(move |w| {
             let mut update = w.db.prepare_cached(
                 "UPDATE photo SET located = 1,
                     latitude = COALESCE(?1, latitude), longitude = COALESCE(?2, longitude),
@@ -1318,19 +1341,31 @@ impl Drop for Catalog {
 
 impl Writer {
     fn run(mut self, inbox: &Receiver<Command>, published: &RwLock<Snapshot>) {
-        while let Ok(first) = inbox.recv() {
+        // What began the next transaction already.
+        let mut held = None;
+        while let Some(first) = held.take().or_else(|| inbox.recv().ok()) {
             let _scope = scope("catalog: write");
             let start = Instant::now();
+            // With WAL, a power failure can take the last commits without `FULL`, but never
+            // damages the file. It cannot be changed inside of a transaction.
+            let lasting = first.lasting;
+            let sync = if lasting { "FULL" } else { "NORMAL" };
+            if let Err(error) = self.db.pragma_update(None, "synchronous", sync) {
+                error!("the way of saving cannot be changed: {error}");
+            }
             let begun = self.db.execute_batch("BEGIN IMMEDIATE");
             let mut finish = Vec::new();
             let mut next = Some(first);
             while let Some(command) = next {
-                finish.push(command(&mut self));
+                finish.push((command.run)(&mut self));
                 next = if start.elapsed() < GATHER {
                     inbox.try_recv().ok()
                 } else {
                     None
                 };
+                if !lasting {
+                    held = next.take_if(|next| next.lasting);
+                }
             }
             let commit = scope("catalog: commit").of(finish.len());
             let result = begun
@@ -1969,3 +2004,61 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
 
 #[cfg(test)]
 mod plans;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sync(writer: &mut Writer) -> Result<i64, Error> {
+        let asked = writer
+            .db
+            .pragma_query_value(None, "synchronous", |r| r.get(0));
+        Ok(asked?)
+    }
+
+    #[test]
+    fn what_the_user_said_is_synced_and_what_was_found_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.db")).unwrap();
+        // The writer takes what has come meanwhile into one transaction.
+        let (go, waits) = channel::<()>();
+        let first = catalog.found(move |writer| {
+            let _ = waits.recv();
+            sync(writer)
+        });
+        let found = catalog.found(sync);
+        let said = catalog.command(sync);
+        let more = catalog.found(sync);
+        go.send(()).unwrap();
+        // 1 is `NORMAL`, and 2 is `FULL`.
+        assert_eq!(first.wait().unwrap(), 1);
+        assert_eq!(found.wait().unwrap(), 1);
+        assert_eq!(said.wait().unwrap(), 2);
+        more.wait().unwrap();
+        assert_eq!(catalog.found(sync).wait().unwrap(), 1);
+    }
+
+    /// `cargo test --release -p memories-catalog --lib -- --ignored --nocapture measure`
+    #[test]
+    #[ignore = "measurement"]
+    fn measure_what_syncing_costs() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("catalog.db")).unwrap();
+        for lasting in [false, true, false, true] {
+            let mut times: Vec<Duration> = (0..300)
+                .map(|i| {
+                    let start = Instant::now();
+                    let sql = "INSERT OR REPLACE INTO setting (name, value) VALUES ('a', ?1)";
+                    let run = move |w: &mut Writer| Ok(w.db.execute(sql, [i.to_string()])?);
+                    catalog.send(lasting, run).wait().unwrap();
+                    start.elapsed()
+                })
+                .collect();
+            times.sort_unstable();
+            println!(
+                "synced: {lasting}, middle {:?}, worst {:?}",
+                times[150], times[299]
+            );
+        }
+    }
+}
