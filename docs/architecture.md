@@ -112,6 +112,7 @@ The test `a_drive_can_leave_at_any_moment` takes the drive away at 40 different 
 | Pattern | Finding | What the app does |
 |---|---|---|
 | Whole photos, 5 MB | Direct access, which bypasses the system's file cache, is up to 65% faster | Direct for imports, with normal reads as a fallback |
+| Listing folders on Windows | Size and time of each file are in the list already. To ask again for each of 20,000 files took 500 ms, and the list alone 20 | `scan.rs` in `ingest` asks again only for links. A file with two names (a hard link) that was changed by its other name can be noticed later |
 | Thumbnails, 4 KB | 16 at a time are 2.7 times as fast as 2. Direct access gains nothing. Windows does all reads with one file handle one after the other: on the laptop 11,000 in a second with one for all and 142,000 with one for each of 16 threads | 16 readers, normal access, and on Windows a handle for each read at a time (`OnDisk` in `thumbdb/src/files.rs`). 6000 thumbnails: 525 ms before, 35 to 90 after. On a hard disk, thumbnails with less than 1 MB between them are read at once, instead of 64 KB |
 | Photo headers, 128 KB | More at a time is faster | 16 readers |
 | Copies with `copy_speed`, on an NVMe drive | Of 200 KB each: 156 in a second one by one, 549 with 4 and 957 with 8 at a time. Of 8 MB: 60, 146 and 157. Waiting until the drive has them for certain takes 3 to 5 times as long as the copy, and comparing takes the least | 8 at a time, for an import, a move and a second disk |

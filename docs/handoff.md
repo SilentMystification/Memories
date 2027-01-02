@@ -21,6 +21,7 @@ Items 9 and 10 do a little in the usual tests and much in `.github/workflows/nig
 ## Disks, threads and the graphics card, 2027-01-02
 On the branch `next`. The user asked for the disk and GPU issues, tight threads, and large tasks that go on by themselves after a disk was away.
 - **Disks:** eight copies at a time, and one after the other on hard disks (`turns.rs`). Measured on the NVMe drive of the laptop only. **Not measured:** a hard disk, a USB drive, a memory card and a network drive. Many hard disks at USB do not say what they are, and are treated like solid ones.
+- **Next for hard disks**, not begun: a recommendation to keep the library (catalog and thumbnails) on a solid disk if it is on a hard disk and there is a solid one; thumbnails of neighbors beside each other in `thumbdb`, so that one read gets a whole group; no reading of all photos in the background while something else uses that disk. Each needs a real hard disk to measure.
 - **Threads:** workers begin and end with the work, and the search for altered copies, merging and 3D use several.
 - **Search for altered copies on the graphics card** (`card.rs` in `duplicates`): three times as fast as eight threads on the RTX 3050 of the laptop. **Not tried** with a real library, and with cards of AMD and Apple.
 - **Graphics card:** measured and not built: developing RAW files and applying changes there. The reason is in `architecture.md`, "What the processor does". The colors of videos on Android need a phone to measure.

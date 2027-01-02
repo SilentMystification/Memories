@@ -175,8 +175,13 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
                 }
                 continue;
             }
-            // Follows a link to a file.
-            let info = match std::fs::metadata(entry.path()) {
+            // Windows has told size and time together with the name. To ask for each file again
+            // opens it, and moves the head of a hard disk. Only a link has to be followed.
+            let info = match kind.is_symlink() {
+                true => std::fs::metadata(entry.path()),
+                false => entry.metadata(),
+            };
+            let info = match info {
                 Ok(info) => info,
                 Err(error) => {
                     // A link that leads nowhere is there itself, but is no photo.
