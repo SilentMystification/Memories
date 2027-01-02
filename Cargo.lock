@@ -1906,8 +1906,10 @@ dependencies = [
 name = "memories-scheduler"
 version = "0.4.0"
 dependencies = [
+ "libc",
  "memories-core",
  "memories-faults",
+ "windows",
 ]
 
 [[package]]

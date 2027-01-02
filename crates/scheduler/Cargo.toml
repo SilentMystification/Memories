@@ -8,5 +8,12 @@ license.workspace = true
 memories-core.workspace = true
 memories-faults.workspace = true
 
+# Background work gives way to the window. Already part of the build through `wgpu`.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true

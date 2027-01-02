@@ -1,3 +1,4 @@
+use crate::urgency::Urgency;
 use crate::watch::{Fallback, Trouble, Watched};
 use memories_core::Priority;
 use std::cmp::Reverse;
@@ -7,12 +8,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PRIORITIES: usize = 4;
 /// Workers that replace stuck ones, for each worker of a lane. If that is not enough, more
 /// would not help either.
 const SPARE: usize = 2;
+/// A worker without work for so long ends. Most of the time a library is only looked at, and
+/// then a lane has none at all.
+const REST: Duration = Duration::from_secs(10);
 const HIGHEST_FIRST: [Priority; PRIORITIES] = [
     Priority::Visible,
     Priority::NearViewport,
@@ -28,6 +32,7 @@ fn is_background(priority: Priority) -> bool {
 pub struct LaneConfig {
     /// Used in thread names.
     pub name: &'static str,
+    /// At most. Each begins when there is work that no other one is free for.
     pub workers: usize,
     /// Most workers that import and maintenance may hold at once. Lower than
     /// `workers` keeps some free for photos the user is looking at.
@@ -179,6 +184,7 @@ struct Shared {
     /// Cancelled jobs still held by the dispatcher.
     dead: AtomicUsize,
     running: AtomicUsize,
+    workers: AtomicUsize,
     panicked: AtomicUsize,
     sequence: AtomicU64,
     closed: Arc<AtomicBool>,
@@ -215,6 +221,8 @@ pub struct LaneStats {
     pub queued: [usize; PRIORITIES],
     /// Batches running now.
     pub running: usize,
+    /// Threads there are now, without those that are stuck.
+    pub workers: usize,
     /// Batches whose handler panicked.
     pub panicked: usize,
 }
@@ -324,6 +332,7 @@ impl<T: Send + 'static> Lane<T> {
         LaneStats {
             queued: std::array::from_fn(|i| self.shared.queued[i].load(SeqCst)),
             running: self.shared.running.load(SeqCst),
+            workers: self.shared.workers.load(SeqCst),
             panicked: self.shared.panicked.load(SeqCst),
         }
     }
@@ -404,6 +413,7 @@ where
         queued: Default::default(),
         dead: AtomicUsize::new(0),
         running: AtomicUsize::new(0),
+        workers: AtomicUsize::new(0),
         panicked: AtomicUsize::new(0),
         sequence: AtomicU64::new(0),
         closed: Arc::new(AtomicBool::new(false)),
@@ -427,12 +437,10 @@ where
             })
         }
     };
-    let workers = (0..config.workers)
-        .map(|number| (number, hire(number).expect("the OS can start a thread")));
     let dispatcher = Dispatcher {
-        idle: (0..config.workers).collect(),
-        workers: workers.collect(),
-        next: config.workers,
+        idle: Vec::new(),
+        workers: HashMap::new(),
+        next: 0,
         hire: Box::new(hire),
         fallback,
         stuck: Vec::new(),
@@ -468,7 +476,9 @@ fn run_worker<T>(
     handler: &dyn Fn(Vec<Job<T>>),
     shared: &Shared,
 ) {
+    let mut urgency = Urgency::default();
     for (batch, watched) in work {
+        urgency.set(!watched.background);
         watched.begin();
         // One bad photo must not take a worker down with it.
         if memories_faults::catch("a job", || handler(batch)).is_err() {
@@ -507,7 +517,8 @@ struct Dispatcher<T> {
     hire: Box<dyn Fn(usize) -> std::io::Result<Worker<T>> + Send>,
     fallback: FallbackOf<T>,
     stuck: Vec<Stuck>,
-    idle: Vec<usize>,
+    /// And since when. The last one is used first, so that those that are too many get to rest.
+    idle: Vec<(usize, Instant)>,
     background_running: usize,
 }
 
@@ -516,9 +527,13 @@ impl<T> Dispatcher<T> {
         let look = (self.config.patience / 4).min(Duration::from_secs(1));
         loop {
             let running = self.workers.values().any(|worker| worker.running.is_some());
-            let event = match running || !self.stuck.is_empty() {
-                true => inbox.recv_timeout(look),
-                false => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            // The last is for work that no thread could be started for.
+            let event = if running || !self.stuck.is_empty() || self.has_work() {
+                inbox.recv_timeout(look)
+            } else if !self.workers.is_empty() {
+                inbox.recv_timeout(REST)
+            } else {
+                inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             match event {
                 Ok(event) => self.handle(event),
@@ -535,6 +550,8 @@ impl<T> Dispatcher<T> {
             self.replace_stuck();
             self.discard_dead();
             self.dispatch();
+            self.send_to_rest();
+            self.shared.workers.store(self.workers.len(), SeqCst);
             self.shared.announce_room();
         }
         self.end();
@@ -580,9 +597,6 @@ impl<T> Dispatcher<T> {
                 }
                 continue;
             }
-            let Ok(new) = (self.hire)(self.next) else {
-                continue;
-            };
             let old = self.workers.remove(&number).expect("found above");
             let running = old.running.expect("found above");
             self.background_running -= running.background as usize;
@@ -590,9 +604,7 @@ impl<T> Dispatcher<T> {
                 thread: old.thread,
                 running,
             });
-            self.workers.insert(self.next, new);
-            self.idle.push(self.next);
-            self.next += 1;
+            // Another one begins as soon as there is work for it.
         }
     }
 
@@ -605,7 +617,7 @@ impl<T> Dispatcher<T> {
                     let running = worker.running.take();
                     let background = running.is_some_and(|running| running.background);
                     self.background_running -= background as usize;
-                    self.idle.push(number);
+                    self.idle.push((number, Instant::now()));
                 }
             }
             Event::Wake => {}
@@ -627,12 +639,52 @@ impl<T> Dispatcher<T> {
         self.shared.dead.fetch_sub(held - kept, SeqCst);
     }
 
+    /// Ends the workers that have had nothing to do for a while.
+    fn send_to_rest(&mut self) {
+        let over = |(_, since): &(usize, Instant)| since.elapsed() >= REST;
+        for (number, _) in self.idle.extract_if(.., |idle| over(idle)) {
+            let Some(worker) = self.workers.remove(&number) else {
+                continue;
+            };
+            // Without this it ends, and it is waiting for nothing else.
+            drop(worker.batches);
+            let _ = worker.thread.join();
+        }
+    }
+
+    /// Whether something waits that may run now. It may also be cancelled.
+    fn has_work(&self) -> bool {
+        HIGHEST_FIRST.into_iter().any(|priority| {
+            let held = is_background(priority)
+                && self.background_running >= self.config.background_workers;
+            !held && !self.queues[priority as usize].is_empty()
+        })
+    }
+
+    /// One that has nothing to do, or a new one. `None` if there are enough.
+    fn free_worker(&mut self) -> Option<usize> {
+        if let Some((number, _)) = self.idle.pop() {
+            return Some(number);
+        }
+        if self.workers.len() >= self.config.workers {
+            return None;
+        }
+        // If the system has no more threads, those that are there do it.
+        let new = (self.hire)(self.next).ok()?;
+        self.next += 1;
+        self.workers.insert(self.next - 1, new);
+        Some(self.next - 1)
+    }
+
     fn dispatch(&mut self) {
-        while let Some(&worker) = self.idle.last() {
-            let Some(mut batch) = self.next_batch() else {
+        while self.has_work() {
+            let Some(worker) = self.free_worker() else {
                 return;
             };
-            self.idle.pop();
+            let Some(mut batch) = self.next_batch() else {
+                self.idle.push((worker, Instant::now()));
+                return;
+            };
             let background = is_background(batch[0].priority);
             self.background_running += background as usize;
             let fallbacks = batch.iter().map(|job| (self.fallback)(&job.item));

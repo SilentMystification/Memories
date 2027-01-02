@@ -8,6 +8,7 @@
 
 mod lane;
 mod split;
+mod urgency;
 mod watch;
 
 pub use lane::{Job, Lane, LaneConfig, LaneStats, SubmitError, Task, Ticket};

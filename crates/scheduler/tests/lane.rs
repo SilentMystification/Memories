@@ -206,6 +206,25 @@ fn a_panic_does_not_stop_the_worker() {
 }
 
 #[test]
+fn workers_begin_when_there_is_work_for_them() {
+    let g = gated(LaneConfig::new("t", 16, 100));
+    assert_eq!(g.lane.stats().workers, 0);
+    g.block();
+    // One that waits for the next job is used before another one begins.
+    for item in 1..5 {
+        g.go.send(()).unwrap();
+        wait_until("rest", || g.lane.is_idle());
+        g.submit(Visible, item);
+        assert_eq!(g.next(), [item]);
+    }
+    assert!(g.lane.stats().workers <= 2, "{:?}", g.lane.stats());
+    g.submit(Visible, 5);
+    g.submit(Visible, 6);
+    let (one, two) = (g.next()[0], g.next()[0]);
+    assert_eq!(one + two, 11, "both run beside the first");
+}
+
+#[test]
 fn shutdown_releases_everyone() {
     let mut scheduler = Scheduler::new();
     let lane = scheduler.add_lane(LaneConfig::new("t", 1, 1), |batch: Vec<Job<u32>>| {

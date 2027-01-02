@@ -320,6 +320,8 @@ A new large task is a new `Asked` and uses `Reach`. Tasks that change files run 
 
 **What is saved is on the disk.** Small files go through `memories_faults::whole::replace`, and clippy forbids `fs::write`. In the catalog, `Catalog::command` is for what the user said and waits for the disk (`synchronous = FULL`, about 0.3 ms), and `Catalog::found` is for what a scan would find again and does not.
 
+**Threads come when there is work.** A lane starts a worker only if none is free, and one without work ends after ten seconds (`lane.rs` in `scheduler`), so a library that is only looked at has none. Handing over a job costs 1.5 to 3 µs (`lane_speed`), far less than any job, so the queue of a lane keeps its own thread. Workers that import tell the system that they are less urgent than the window (`urgency.rs`); on most Linux systems a thread may not become urgent again, so there it stays as it is.
+
 **Damage that comes by itself is found.** Ten minutes after the start, `Work::Verify` reads the files of the library again, a few at a time, and rests nine times as long as it reads (`coordinator/verifying.rs`, `work/keeping.rs`). All files are read once in 90 days at most. A file is damaged if its size and date are those of the scan, but its contents differ from the stored hash, two times in a row. It then shows under `is:damaged`, where a good copy can be offered. A file with another date was changed by a program and is scanned again. Nothing is written to a file.
 
 **A backup on the same disk is not enough.** `advise` in `work/keeping.rs` compares the disk of the library with that of the second folder, and the age of the last copy there. The notice comes once in 30 days at most, and not in the first week of a library.
