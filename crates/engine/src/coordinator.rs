@@ -1289,6 +1289,10 @@ fn open(data_dir: &Path) -> Result<(Arc<Catalog>, ThumbDb), Unopened> {
     // stops before it touches the catalog.
     let db = ThumbDb::open(&data_dir.join("thumbs"), Options::default())
         .map_err(|error| Unopened::Fatal(error.to_string()))?;
+    if crate::turns::has_moving_parts(data_dir) {
+        info!("the library is on a hard disk");
+        db.reader().on_hard_disk();
+    }
     crate::erase::finish(data_dir);
     let path = data_dir.join(backup::CATALOG);
     // There are only backups of libraries with photos, so this one has lost its contents. A new

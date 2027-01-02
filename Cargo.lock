@@ -1935,6 +1935,7 @@ dependencies = [
  "memories-profile",
  "memories-testkit",
  "tempfile",
+ "windows",
 ]
 
 [[package]]

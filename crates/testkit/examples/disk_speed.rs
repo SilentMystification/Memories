@@ -95,10 +95,11 @@ fn reads(
         order.swap(i, rng.below(i as u64 + 1) as usize);
     }
     let next = AtomicUsize::new(0);
-    let file = options.open(path)?;
     let start = Instant::now();
     let done: Vec<io::Result<usize>> = std::thread::scope(|scope| {
         let work = || {
+            // Windows does all with one handle one after the other.
+            let file = options.open(path)?;
             let mut memory = vec![0; block + ALIGN];
             let buffer = aligned(&mut memory, block);
             let mut done = 0;

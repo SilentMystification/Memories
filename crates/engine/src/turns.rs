@@ -74,6 +74,11 @@ pub(crate) fn turn(files: &[&Path]) -> Turn {
     enter(files.iter().filter_map(gate).collect(), PATIENCE)
 }
 
+/// Whether this is on such a disk.
+pub(crate) fn has_moving_parts(path: &Path) -> bool {
+    disk_with_moving_parts(path).is_some()
+}
+
 /// A number for the disk, if it has such parts and says so.
 fn disk_with_moving_parts(file: &Path) -> Option<u64> {
     type Known = HashMap<u64, (Instant, Option<u64>)>;

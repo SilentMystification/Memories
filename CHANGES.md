@@ -12,6 +12,7 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- On Windows, thumbnails that are not in memory come from the disk up to ten times as fast.
 - Lens corrections, merged exposures and the depth of 3D pictures are ready in approximately three quarters of the time.
 - Copies to a second disk are up to six times as fast, because Memories copies some files at the same time.
 - "Find duplicates" finds altered copies approximately five times as fast on computers with many processors.

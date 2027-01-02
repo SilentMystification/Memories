@@ -8,6 +8,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 /// Nearby thumbnails are read together when the gap costs less than a seek.
 const MAX_GAP: u64 = 64 << 10;
+/// The head of a hard disk needs about 10 ms to another place, and reads more than this meanwhile.
+const MAX_GAP_WITH_HEAD: u64 = 1 << 20;
 const MAX_READ: u64 = 4 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +55,8 @@ pub(crate) struct Contents {
     pub entries: Table,
     pub small: HashMap<u32, Arc<dyn Pack>>,
     pub large: HashMap<u32, Arc<dyn Pack>>,
+    /// They are on a disk with moving parts.
+    pub has_head: bool,
 }
 
 impl Contents {
@@ -97,6 +101,12 @@ impl Reader {
         self.0.read().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The files are on a hard disk, where many small reads take long.
+    pub fn on_hard_disk(&self) {
+        let contents = self.0.write();
+        contents.unwrap_or_else(PoisonError::into_inner).has_head = true;
+    }
+
     pub fn len(&self) -> usize {
         self.contents().entries.len()
     }
@@ -138,8 +148,12 @@ impl Reader {
         let mut results: Vec<Result<Option<Thumb>, Error>> =
             wanted.iter().map(|_| Ok(None)).collect();
         let mut reads = Vec::new();
+        let mut gap = MAX_GAP;
         {
             let contents = self.contents();
+            if contents.has_head {
+                gap = MAX_GAP_WITH_HEAD;
+            }
             for (index, (photo, size)) in wanted.iter().enumerate() {
                 let Some(entry) = contents.entries.get(photo) else {
                     continue;
@@ -174,7 +188,7 @@ impl Reader {
                 .iter()
                 .take_while(|next| {
                     let near = next.key == first.key
-                        && next.offset <= end + MAX_GAP
+                        && next.offset <= end + gap
                         && next.end() - first.offset <= MAX_READ;
                     if near {
                         end = end.max(next.end());

@@ -11,6 +11,9 @@ memories-faults.workspace = true
 memories-log.workspace = true
 memories-profile.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 memories-testkit.workspace = true
 tempfile.workspace = true

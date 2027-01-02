@@ -286,8 +286,55 @@ fn garbage_files_never_panic() {
     }
 }
 
+#[test]
+fn on_a_hard_disk_and_with_many_readers_all_get_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open(dir.path());
+    for photo in 0..60 {
+        put(&mut db, photo, 1);
+    }
+    db.commit().unwrap();
+    let wanted: Vec<_> = (0..60)
+        .rev()
+        .step_by(7)
+        .map(|id| (PhotoId(id), size(64)))
+        .collect();
+    let read = || {
+        db.reader()
+            .read_many(&wanted)
+            .into_iter()
+            .map(|thumb| thumb.unwrap().unwrap())
+    };
+    let before: Vec<_> = read().collect();
+    db.reader().on_hard_disk();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| assert!(read().eq(before.iter().cloned())));
+        }
+    });
+}
+
+/// Windows forgets a file that is opened for direct access while nobody else has it.
+fn empty_cache(dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+        fs::read_dir(dir).unwrap().flatten().all(|entry| {
+            let mut options = fs::File::options();
+            let options = options.read(true).custom_flags(FILE_FLAG_NO_BUFFERING);
+            options.open(entry.path()).is_ok()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        fs::write("/proc/sys/vm/drop_caches", "3").is_ok()
+    }
+}
+
 /// Reads 128 px thumbnails of random photos, as zooming into a cloud does.
-/// Emptying the file cache needs root on Linux; elsewhere results are too good.
+/// Emptying the file cache needs root on Linux; on macOS results are too good.
 ///
 /// Run with: cargo test --release -p memories-thumbdb -- --ignored --nocapture
 #[test]
@@ -311,10 +358,10 @@ fn measure_parallel_reads() {
     let speed = bytes as f64 / 1e6 / start.elapsed().as_secs_f64();
     println!("write: {speed:.0} MB/s");
     drop(db);
-    let db = open(dir.path());
     let mut rng = Rng(1);
     for (threads, batch) in [(2, 128), (8, 32), (16, 16), (16, 64), (32, 8), (32, 32)] {
-        let cold = fs::write("/proc/sys/vm/drop_caches", "3").is_ok();
+        let cold = empty_cache(dir.path());
+        let db = open(dir.path());
         let wanted: Vec<_> = (0..READS)
             .map(|_| (PhotoId(rng.below(PHOTOS)), size(128)))
             .collect();

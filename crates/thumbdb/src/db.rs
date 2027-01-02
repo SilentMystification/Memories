@@ -1,5 +1,5 @@
 use crate::files::{
-    create_pack, has_pack_header, list_packs, open_pack, pack_path, read_at, sync_dir, Pack,
+    create_pack, has_pack_header, list_packs, open_pack, pack_path, read_at, sync_dir, OnDisk, Pack,
 };
 use crate::format::*;
 use crate::read::{Contents, Entry, Reader};
@@ -151,7 +151,9 @@ impl ThumbDb {
                     Err(error) => return Err(error.into()),
                 };
                 lengths[kind as usize].insert(pack, file.metadata()?.len());
-                contents.packs(kind).insert(pack, Arc::new(file));
+                contents
+                    .packs(kind)
+                    .insert(pack, Arc::new(OnDisk::from(file)));
             }
         }
         let mut used: [HashMap<u32, u64>; 2] = Default::default();
@@ -427,7 +429,7 @@ impl ThumbDb {
                     Some(dir) => {
                         let file = create_pack(dir, kind, pack)?;
                         sync_dir(dir)?;
-                        Arc::new(file)
+                        Arc::new(OnDisk::from(file))
                     }
                     None => Arc::new(Mutex::new(file_header(PACK_MAGIC))),
                 };

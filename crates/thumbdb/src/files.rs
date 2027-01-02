@@ -13,15 +13,69 @@ pub trait Pack: Send + Sync {
     fn append(&self, bytes: &[u8]) -> io::Result<()>;
 }
 
-impl Pack for File {
+/// A file on the disk.
+pub struct OnDisk {
+    file: File,
+    /// Windows does everything with one handle one after the other, however many threads ask. So
+    /// each read has a handle of its own there, and these are free.
+    #[cfg(windows)]
+    free: Mutex<Vec<File>>,
+}
+
+impl From<File> for OnDisk {
+    fn from(file: File) -> Self {
+        Self {
+            file,
+            #[cfg(windows)]
+            free: Mutex::default(),
+        }
+    }
+}
+
+impl Pack for OnDisk {
+    #[cfg(not(windows))]
     fn read(&self, buffer: &mut [u8], offset: u64) -> io::Result<()> {
-        read_at(self, buffer, offset)
+        read_at(&self.file, buffer, offset)
+    }
+
+    #[cfg(windows)]
+    fn read(&self, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+        /// As many as there are readers.
+        const KEPT: usize = 16;
+        let free = || self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        let own = free().pop();
+        let Ok(own) = own.map_or_else(|| again(&self.file), Ok) else {
+            return read_at(&self.file, buffer, offset);
+        };
+        let result = read_at(&own, buffer, offset);
+        let mut free = free();
+        if free.len() < KEPT {
+            free.push(own);
+        }
+        result
     }
 
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut file = self;
+        let mut file = &self.file;
         io::Write::write_all(&mut file, bytes)?;
-        self.sync_data()
+        self.file.sync_data()
+    }
+}
+
+/// Another handle for the same file, also if its name belongs to another one by now.
+#[cfg(windows)]
+fn again(file: &File) -> io::Result<File> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows::Win32::Foundation::{GENERIC_READ, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        ReOpenFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    // SAFETY: the handle is open, and the new one belongs to nobody else.
+    unsafe {
+        let handle = HANDLE(file.as_raw_handle());
+        let new = ReOpenFile(handle, GENERIC_READ.0, share, FILE_FLAGS_AND_ATTRIBUTES(0))?;
+        Ok(File::from_raw_handle(new.0))
     }
 }
 
