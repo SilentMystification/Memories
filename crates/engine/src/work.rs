@@ -871,7 +871,7 @@ impl Context {
             }
             Work::Bring(shots, how, into, needs) => {
                 let mut result = Brought::default();
-                let (mut places, mut half) = (Vec::new(), Vec::new());
+                let (mut places, mut half) = (Default::default(), Vec::new());
                 let snapshot = self.catalog.snapshot();
                 let recent = unhashed_sizes(&snapshot);
                 // At the place of a disk that has left can be another one, or an empty folder.
@@ -942,7 +942,8 @@ impl Context {
                         result.add(brought);
                     }
                 }
-                self.done(Command::Brought(result, [places, half], reach.away()));
+                let [new, known] = places;
+                self.done(Command::Brought(result, [new, known, half], reach.away()));
             }
             Work::Layout {
                 request,

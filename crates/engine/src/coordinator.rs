@@ -391,9 +391,9 @@ pub(crate) enum Command {
     DisksFound(u32, Vec<Need>),
     /// Some of it is done, and where the photos are now. Then what is away, so that the rest
     /// has to wait.
-    /// With the files that are in the library now, and those of photos that failed after a part
-    /// of them was copied.
-    Brought(Brought, [Vec<PathBuf>; 2], Vec<Need>),
+    /// The files of new photos, those of photos that were there, and those of
+    /// photos that failed, which can have been copied already.
+    Brought(Brought, [Vec<PathBuf>; 3], Vec<Need>),
     /// One photo is written, or why not. If something is away, it is written later.
     Exported(PhotoId, Result<(), String>, Vec<Need>),
     /// How one of the tasks of `work/writing.rs` went, what is left of it, and what is away.

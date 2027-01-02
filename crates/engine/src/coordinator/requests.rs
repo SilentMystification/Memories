@@ -46,7 +46,7 @@ impl Coordinator {
                     request,
                 });
             }
-            Command::Brought(mut result, [mut places, half], away) => {
+            Command::Brought(mut result, [new, known, half], away) => {
                 if let Some(bringing) = &mut self.bringing {
                     // Copied before a pause, and counted then.
                     let request = &mut bringing.request;
@@ -56,12 +56,19 @@ impl Coordinator {
                         name.is_some_and(crate::is_photo)
                     };
                     let again = |place: &&PathBuf| seen.contains(*place) && is_photo(place);
-                    let again = places.iter().filter(again).count();
+                    let again = new.iter().chain(&known).filter(again).count();
                     result.known = result.known.saturating_sub(again);
-                    places.retain(|place| !seen.contains(place));
+                    let places = new.iter().chain(&known);
+                    let places = places.filter(|place| !seen.contains(*place));
+                    let places: Vec<PathBuf> = places.cloned().collect();
                     request.half.extend(half);
-                    let late = |place: &&PathBuf| request.half.remove(*place) && is_photo(place);
-                    result.were_half(places.iter().filter(late).count());
+                    // Those that were made only now are counted as new already.
+                    new.iter().for_each(|place| {
+                        request.half.remove(place);
+                    });
+                    let late = known.iter().filter(|place| !seen.contains(*place));
+                    let late = late.filter(|place| request.half.remove(*place) && is_photo(place));
+                    result.were_half(late.count());
                     bringing.places.extend(places);
                     bringing.jobs -= 1;
                     bringing.result.add(result);

@@ -499,13 +499,14 @@ pub(crate) fn plan(
 /// Copies or moves the files of one shot. `known` are photos of the library folder
 /// that may be the same as one of them.
 /// `from` gets where each copied file is now and the directory that it was in. `half` gets the
-/// files of a shot that failed after they were copied.
+/// files of a shot that failed, which can have been copied already. `places` gets where the
+/// files of new photos are now, and those of photos that were there.
 pub(crate) fn bring(
     shot: &Shot,
     how: Bring,
     known: &[PathBuf],
     from: &mut Vec<(PathBuf, PathBuf)>,
-    places: &mut Vec<PathBuf>,
+    places: &mut [Vec<PathBuf>; 2],
     half: &mut Vec<PathBuf>,
 ) -> Brought {
     let mut out = Brought::default();
@@ -530,7 +531,7 @@ pub(crate) fn bring(
     };
     match brought {
         Ok((new, targets)) => {
-            places.extend(targets.iter().cloned());
+            places[!new as usize].extend(targets.iter().cloned());
             *(if new { &mut out.photos } else { &mut out.known }) = alone.photos();
             for twin in &shot.twins {
                 // Now they are compared completely.
@@ -670,6 +671,8 @@ fn bring_files(
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => lost = true,
                 Err(error) => {
                     half.extend(made);
+                    // It can have its name already, if the disk left right after that.
+                    half.push(target.clone());
                     return Err(error);
                 }
             }
@@ -869,7 +872,14 @@ mod tests {
         let _ = fs::create_dir_all(into);
         let (shots, mut result) = plan(paths, into, by, &|| false, &|_| {}, &|_| false);
         shots.iter().for_each(|shot| {
-            result.add(bring(shot, how, &[], &mut vec![], &mut vec![], &mut vec![]))
+            result.add(bring(
+                shot,
+                how,
+                &[],
+                &mut vec![],
+                &mut Default::default(),
+                &mut vec![],
+            ))
         });
         result
     }
@@ -949,7 +959,7 @@ mod tests {
                     Bring::Copy,
                     &[],
                     &mut vec![],
-                    &mut vec![],
+                    &mut Default::default(),
                     &mut vec![],
                 ));
             }
@@ -1007,6 +1017,28 @@ mod tests {
         }
     }
 
+    /// Its disk can leave between its new name and the end of the copy. Found again later, it
+    /// is new, and not one that was there before.
+    #[test]
+    fn a_copy_that_failed_can_be_there_anyway() {
+        let dir = tempfile::tempdir().unwrap();
+        let (gone, into) = (dir.path().join("card/a.jpg"), dir.path().join("Library"));
+        fs::create_dir(&into).unwrap();
+        let shot = Shot {
+            files: vec![gone],
+            directory: into.join("card"),
+            into: into.clone(),
+            sorted: None,
+            stem: "a".into(),
+            twins: Vec::new(),
+        };
+        let mut half = Vec::new();
+        let (from, places) = (&mut Vec::new(), &mut Default::default());
+        let result = bring(&shot, Bring::Copy, &[], from, places, &mut half);
+        assert_eq!((result.photos, result.failed), (0, 1));
+        assert_eq!(half, [into.join("card/a.jpg")]);
+    }
+
     #[test]
     fn a_photo_of_the_library_is_known_under_any_name() {
         let dir = tempfile::tempdir().unwrap();
@@ -1034,7 +1066,7 @@ mod tests {
                 Bring::Move,
                 std::slice::from_ref(&old),
                 &mut vec![],
-                &mut vec![],
+                &mut Default::default(),
                 &mut vec![],
             ));
         }
@@ -1193,7 +1225,7 @@ mod tests {
         let last = shot.files.last().unwrap();
         let text = fs::read(last).unwrap();
         fs::remove_file(last).unwrap();
-        let (mut places, mut half) = (Vec::new(), Vec::new());
+        let (mut places, mut half) = (<[Vec<PathBuf>; 2]>::default(), Vec::new());
         let mut go = || bring(shot, Bring::Copy, &[], &mut vec![], &mut places, &mut half);
         assert_eq!(go().failed, 2);
         fs::write(last, text).unwrap();
@@ -1201,7 +1233,9 @@ mod tests {
         assert_eq!(go().photos, 2);
         let mut done = go();
         assert_eq!((done.photos, done.known), (0, 2));
-        assert!(half.len() == 1 && places.contains(&half[0]));
+        // The second one could have been there as well.
+        assert_eq!(half.len(), 2);
+        assert!(half.iter().all(|half| places[1].contains(half)));
         done.were_half(2);
         assert_eq!((done.photos, done.known, done.failed), (2, 0, 0));
     }
@@ -1247,7 +1281,7 @@ mod tests {
                     Bring::Gather,
                     known,
                     &mut vec![],
-                    &mut vec![],
+                    &mut Default::default(),
                     &mut vec![],
                 ))
             });
