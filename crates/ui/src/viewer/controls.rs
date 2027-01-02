@@ -889,7 +889,7 @@ impl Viewer {
             self.answer(shared, answer);
         } else {
             // Something was typed with the keys on the screen.
-            self.search_after_typing();
+            self.search_after_typing(shared);
         }
         if let Some(line) = line {
             self.edit_line(line);

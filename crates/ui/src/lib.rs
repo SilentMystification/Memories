@@ -61,6 +61,7 @@ pub mod theme;
 mod timeline;
 mod toolbar;
 mod trips;
+mod typing;
 mod versions;
 mod video;
 mod viewer;
@@ -80,7 +81,8 @@ pub use start::{Stage, StartScreen};
 pub use stereo::Mode as StereoMode;
 pub use text::{Fonts, Missing, More};
 pub use toolbar::BUTTONS as TOOLBAR;
-pub use viewer::{Action, Next, Viewer, TYPING_REST};
+pub use typing::LONGEST_REST;
+pub use viewer::{Action, Next, Viewer};
 
 static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 

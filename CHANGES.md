@@ -13,6 +13,7 @@ You can now see your photos in a calendar, by year, month, week or day. You can 
 
 ## Features
 - The search starts immediately when you type a space after a word, and sooner when you stop typing.
+- The search learns how fast you type, and waits only a little longer than you need for a letter.
 - Large search results appear two to three times as fast. If more letters find the same photos, they appear almost at once.
 - If a disk leaves during an import, the number of new photos at the end is now always correct.
 - On Windows, Memories finds new and changed files in your folders many times faster, above all on hard disks.

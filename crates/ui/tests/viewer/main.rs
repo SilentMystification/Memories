@@ -38,7 +38,7 @@ use memories_thumbdb::ThumbDb;
 use memories_ui::Rect;
 use memories_ui::{
     Absence, Action, Fonts, Input, Key, Layer, More, Next, Point, PointerKind, Shared, Viewer,
-    TYPING_REST,
+    LONGEST_REST,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -492,7 +492,7 @@ impl Test {
     /// Whoever waits for something types nothing.
     fn stop_typing(&mut self) {
         if self.viewer.is_typing() {
-            self.now += TYPING_REST;
+            self.now += LONGEST_REST;
         }
     }
 

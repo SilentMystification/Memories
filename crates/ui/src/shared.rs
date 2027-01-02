@@ -13,6 +13,7 @@ use crate::screens::Screen;
 use crate::stereo::Pairs;
 use crate::text::{Fonts, Missing, More, Text};
 use crate::theme::{by_name, Theme};
+use crate::typing::Typing;
 use crate::viewer::{Action, Viewer};
 use memories_engine::{
     fields, Backup, Bring, Camera, CameraRule, Card, Edit, Engine, Event, ExportFormat, Folder,
@@ -100,6 +101,8 @@ pub struct Shared {
     /// Photos may fit a trip, and the user was not asked yet.
     later_due: bool,
     pub(crate) notices: Notices,
+    /// In the search, of all windows.
+    pub(crate) typing: Typing,
     pub(crate) overlay: Overlay,
     /// A recording of the speed has ended and is being written.
     saving_recording: bool,
@@ -228,6 +231,7 @@ impl Shared {
             progress: Progress::default(),
             later_due: false,
             notices: Notices::default(),
+            typing: Typing::default(),
             overlay: Overlay::default(),
             saving_recording: false,
             log_is_given: false,
@@ -1035,6 +1039,7 @@ impl Shared {
                 }
                 Event::Done(number) => self.done = number,
                 Event::KeptNotices(text) => self.notices.restore(&text),
+                Event::KeptTyping(text) => self.typing.restore(&text),
                 Event::Critical(text) => self.notices.critical(&text),
                 Event::Warning(text) => self.notices.warning(&text),
                 Event::SideFiles(done) => {
@@ -1358,6 +1363,9 @@ impl Shared {
         }
         self.activity.update(now, &self.progress, &mut self.notices);
         self.keep_notices();
+        if let Some(text) = self.typing.take_to_keep(now) {
+            self.engine.keep_typing(text);
+        }
         // It has its place there as well.
         if let Some(FaceModelNews::Loading(share)) = self.face_model {
             let note = format!("{:.0} %", share * 100.0);

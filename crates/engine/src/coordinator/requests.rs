@@ -549,6 +549,9 @@ impl Coordinator {
             Command::KeepNotices(text) => {
                 self.catalog.save_setting(NOTICES.into(), text);
             }
+            Command::KeepTyping(text) => {
+                self.catalog.save_setting(TYPING.into(), text);
+            }
             Command::Searched(_) if !self.preferences.habits => {}
             Command::Searched(text) => {
                 self.habits.add(&text, seconds_now());

@@ -156,21 +156,26 @@ impl Viewer {
     }
 
     /// Notes a change of the text in the search. It is searched for once nothing has been
-    /// typed for [`TYPING_REST`], because each letter would find something else. A space
+    /// typed for longer than this user needs for a letter, because each letter would find something else. A space
     /// behind a word says that it is complete, and does not wait.
-    pub(super) fn search_after_typing(&mut self) {
+    pub(super) fn search_after_typing(&mut self, shared: &mut Shared) {
         let picker = self.picker.as_ref().filter(|picker| picker.is_search());
         if let Some(picker) = picker.filter(|picker| picker.is_open()) {
             if picker.text != self.typed_search {
                 let before = std::mem::replace(&mut self.typed_search, picker.text.clone());
                 let text = &self.typed_search;
+                let now = self.now.max(self.input_time);
+                match text.chars().count() == before.chars().count() + 1 {
+                    true => shared.typing.letter(now),
+                    false => shared.typing.other(),
+                }
                 if self.typing.is_none() && text.trim_end() == before.trim_end() {
                     // Only a space more or less than what was searched for already.
                     return;
                 }
                 let complete = text.len() > before.len() && completes_word(text);
-                let rest = if complete { 0.0 } else { TYPING_REST };
-                self.typing = Some(self.now.max(self.input_time) + rest);
+                let rest = if complete { 0.0 } else { shared.typing.rest() };
+                self.typing = Some(now + rest);
             }
         }
     }

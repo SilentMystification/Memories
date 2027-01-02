@@ -306,11 +306,6 @@ const BADGES_ON: [f32; 2] = [8.5, 12.0];
 /// A badge that hardly fits on its photo fades in with so many logical pixels of room.
 const FITTING: f32 = 14.0;
 
-/// Seconds without a letter after which the text in the search is searched for, if its last
-/// word may go on. The average between two letters is about 0.24 (52 words per
-/// minute), and this is a little more.
-pub const TYPING_REST: f64 = 0.3;
-
 /// When a window has to be drawn again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
@@ -1556,7 +1551,7 @@ impl Viewer {
                 self.dialog_key(shared, key);
             }
             Input::Key(key) if self.is_picking() && self.picker_key(shared, key) => {
-                self.search_after_typing();
+                self.search_after_typing(shared);
             }
             Input::Key(key)
                 if (self.finds_groups() || self.finds_settings()) && self.filter_key(key) => {}
@@ -1609,7 +1604,7 @@ impl Viewer {
                     picker.typed_with_keys();
                     picker.typed(&text, known);
                 }
-                self.search_after_typing();
+                self.search_after_typing(shared);
             }
         }
     }

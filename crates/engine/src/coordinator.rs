@@ -166,6 +166,8 @@ const SEARCH_VERSION: &str = "2";
 const HABITS: &str = "searches";
 /// The notices that are not dismissed, as the window wrote them.
 const NOTICES: &str = "notices";
+/// How fast the user types, as the window wrote it.
+const TYPING: &str = "typing";
 /// How many files that cannot be shown the user was told about.
 const IGNORED: &str = "ignored";
 
@@ -356,6 +358,7 @@ pub(crate) enum Command {
     ResetClock(u32),
     SetPreferences(Box<Preferences>),
     KeepNotices(String),
+    KeepTyping(String),
     /// `true` to undo, `false` to do it again.
     Step(bool),
     Want(Vec<Want>),
@@ -901,6 +904,8 @@ pub(crate) fn run(
     let preferences = settings::load(&catalog);
     let notices = catalog.setting(NOTICES).ok().flatten();
     events.send(Event::KeptNotices(notices.unwrap_or_default()));
+    let typing = catalog.setting(TYPING).ok().flatten();
+    events.send(Event::KeptTyping(typing.unwrap_or_default()));
     let [jpeg, beside] = crate::write_times::kept(&data_dir);
     events.send(Event::OldDates { jpeg, beside });
     events.send(Event::SideFilesKept(crate::side_files::kept(&data_dir)));

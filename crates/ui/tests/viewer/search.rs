@@ -157,11 +157,11 @@ fn a_search_shows_what_fits_while_it_is_typed() {
 
     // With a letter too many, and not finished. What fits is shown at once.
     // It is searched for once nothing more is typed, and each letter begins the wait again.
-    for (text, pause, waits) in [("hol", 0.5, true), ("lid", 0.75, true), ("", 0.5, false)] {
+    for (text, pause, waits) in [("hol", 0.15, true), ("lid", 0.2, true), ("", 0.15, false)] {
         if !text.is_empty() {
             test.write(text);
         }
-        test.now += pause * TYPING_REST;
+        test.now += pause;
         test.frame();
         assert_eq!(test.viewer.is_typing(), waits, "{text}");
     }
@@ -182,7 +182,24 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     for _ in 0.."  or \"w ".len() {
         test.input(Input::Key(Key::Backspace));
     }
-    test.write(" or winter");
+    // Whoever types slowly is given more time.
+    for letter in " or winter".chars() {
+        test.write(&letter.to_string());
+        test.now += 0.5;
+        test.frame();
+    }
+    test.write(" ");
+    for _ in 0..40 {
+        test.now += 0.5;
+        test.frame();
+        test.write("x");
+    }
+    test.now += 0.4;
+    test.frame();
+    assert!(test.viewer.is_typing());
+    for _ in 0..41 {
+        test.input(Input::Key(Key::Backspace));
+    }
     // Enter does not wait.
     test.input(Input::Key(Key::Enter));
     assert!(!test.viewer.is_typing());

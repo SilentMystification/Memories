@@ -688,6 +688,8 @@ pub enum Event {
     Damaged(usize),
     /// Sent once at the start: what was last given to [`Engine::keep_notices`].
     KeptNotices(String),
+    /// Sent once at the start: what was last given to [`Engine::keep_typing`].
+    KeptTyping(String),
     /// New photos, groups or positions, for [`MAIN_VIEW`] or one from
     /// [`Engine::open_view`].
     Scene(ViewId, Arc<Scene>),
@@ -1656,6 +1658,11 @@ impl Engine {
     /// Keeps the notices that the user has not dismissed, for the next start.
     pub fn keep_notices(&self, text: String) {
         self.send(Command::KeepNotices(text));
+    }
+
+    /// Keeps how fast the user types, for the next start.
+    pub fn keep_typing(&self, text: String) {
+        self.send(Command::KeepTyping(text));
     }
 
     pub fn set_preferences(&self, preferences: Preferences) {
