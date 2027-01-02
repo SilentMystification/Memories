@@ -732,7 +732,12 @@ pub(crate) fn copy_new(file: &Path, around: &Path, target: &Path) -> io::Result<
             Ok(_) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 match place_as(file, &target, [false, true]) {
-                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                    // Another worker was faster, maybe with the same file.
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                        if same(file, &target)? {
+                            return Ok(());
+                        }
+                    }
                     result => return result,
                 }
             }
@@ -770,6 +775,7 @@ fn place_as(file: &Path, target: &Path, [linked, check]: [bool; 2]) -> io::Resul
 }
 
 fn copy(file: &Path, part: &Path, check: bool) -> io::Result<()> {
+    let _turn = crate::turns::turn(&[file, part]);
     // The system knows faster ways than reading and writing.
     fs::copy(file, part)?;
     let info = fs::metadata(file)?;

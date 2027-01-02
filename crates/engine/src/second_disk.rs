@@ -9,12 +9,13 @@ use crate::bring::{companions, copy_new};
 use crate::reach::Reach;
 use memories_catalog::{FileRecord, Folder};
 use memories_core::PhotoId;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What a check of a second disk found, or how it goes.
@@ -260,21 +261,24 @@ pub(crate) fn check(
 }
 
 /// Copies files to where they belong below `folder`, with what other programs keep beside
-/// them. Each copy is compared with its original. Also gives what is left because a disk is
-/// away.
+/// them, several at the same time. Each copy is compared with its original. Also gives what is
+/// left because a disk is away.
 pub(crate) fn copy(
     folder: &Path,
     files: &[Alone],
     reach: &Reach,
-    stop: &dyn Fn() -> bool,
-    tell: &dyn Fn([usize; 2]),
+    stop: &(dyn Fn() -> bool + Sync),
+    tell: &(dyn Fn([usize; 2]) + Sync),
 ) -> (Copied, Vec<Alone>) {
-    let mut out = Copied::default();
-    let (mut files_done, mut told) = (0, None::<Instant>);
-    let copy = |i, own: &Alone| {
-        if told.is_none_or(|told| told.elapsed() >= OFTEN) {
-            told = Some(Instant::now());
-            tell([i, files.len()]);
+    tell([0, files.len()]);
+    let (begun, told) = (AtomicUsize::new(0), Mutex::new(Instant::now()));
+    let copy = |own: &Alone| {
+        let count = begun.fetch_add(1, Relaxed);
+        if let Ok(mut told) = told.try_lock() {
+            if told.elapsed() >= OFTEN {
+                *told = Instant::now();
+                tell([count, files.len()]);
+            }
         }
         let to = folder.join(&own.to);
         copy_new(&own.file, folder, &to)?;
@@ -282,26 +286,23 @@ pub(crate) fn copy(
             let name = beside.file_name().unwrap_or_default();
             copy_new(&beside, folder, &to.with_file_name(name))?;
         }
-        files_done += 1;
         Ok(())
     };
     // None of the others would fit.
-    let full = Cell::new(false);
+    let full = AtomicBool::new(false);
+    let out = Mutex::new(Copied::default());
     let failed = |own: &Alone, error: io::Error| {
-        full.set(error.kind() == ErrorKind::StorageFull);
+        full.fetch_or(error.kind() == ErrorKind::StorageFull, Relaxed);
+        let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
         out.failed += 1;
         let text = format!("{}: {error}", own.file.display());
         out.error.get_or_insert(text);
     };
-    let mut rest = reach.each(
-        files,
-        |own| &own.file,
-        &|| stop() || full.get(),
-        copy,
-        failed,
-    );
-    out.files = files_done;
-    if full.get() {
+    let stop = || stop() || full.load(Relaxed);
+    let mut rest = reach.each_at_once(files, |own| &own.file, &stop, copy, failed);
+    let mut out = out.into_inner().unwrap_or_else(PoisonError::into_inner);
+    out.files = files.len() - out.failed - rest.len();
+    if full.into_inner() {
         out.failed += std::mem::take(&mut rest).len();
     }
     (out, rest)
@@ -396,7 +397,9 @@ mod tests {
         assert_eq!((copied.files, copied.failed), (2, 0), "{copied:?}");
         let text = |path: &str| fs::read_to_string(disk.join(path)).unwrap();
         assert_eq!(text("Photos/2026/b.arw"), "second raw");
+        // It belongs to both files, which are copied at the same time.
         assert_eq!(text("Photos/2026/b.xmp"), "stars");
+        assert!(!disk.join("Photos/2026/b_2.xmp").exists());
         assert_eq!(text("Photos/c.jpg"), "another");
         assert_eq!(text("Photos/c_2.jpg"), "three");
         assert!(look().alone.is_empty());

@@ -12,6 +12,9 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- Copies to a second disk are up to six times as fast, because Memories copies some files at the same time.
+- "Find duplicates" finds altered copies approximately five times as fast on computers with many processors.
+- On hard disks with moving parts, Memories reads and copies photos one after the other, which is faster there.
 - If a photo or video makes a decoder crash, Memories continues, leaves out the file, and tells you.
 - Memories uses fewer threads when it rests, and an import slows down your other programs less.
 - Damaged HEIC, JPEG 2000, AVIF and Photoshop files do not stop or delay the work on other photos.

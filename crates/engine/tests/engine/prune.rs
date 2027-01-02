@@ -695,10 +695,12 @@ fn after_a_crash_nothing_is_moved_without_asking() {
     assert_eq!(test.result().files, 4);
     assert!(!journal.exists(), "nothing is left to do");
     test.engine = Engine::idle();
-    let back: Vec<PathBuf> = fs::read_dir(test.path("bin"))
+    let mut back: Vec<PathBuf> = fs::read_dir(test.path("bin"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
+    // Their names begin with their numbers. A folder has no order on Linux.
+    back.sort();
     for (file, picture) in back.iter().zip(&review.pictures).skip(2) {
         let keep = picture.proposed();
         let gone = keep.iter().position(|keep| !keep).unwrap();

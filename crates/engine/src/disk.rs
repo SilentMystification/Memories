@@ -28,6 +28,7 @@ impl Deref for FileBytes {
 /// the system where possible: that is faster on quick drives, and importing
 /// terabytes does not push everything else out of memory.
 pub(crate) fn read_once(path: &Path) -> Option<FileBytes> {
+    let _turn = crate::turns::turn(&[path]);
     // Network drives and some file systems do not support this.
     read_direct(path).or_else(|_| read_cached(path)).ok()
 }

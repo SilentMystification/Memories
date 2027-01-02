@@ -563,7 +563,7 @@ fn every_task_waits_for_its_disk() {
     assert!(!home.join("a.xmp").exists());
     drop(ui);
     disks.plug("stick", "drawer", "E");
-    let mut ui = Ui::start(&dir.path().join("data"));
+    let mut ui = disks.restart();
     ui.until("the questions", |ui| ui.paused.len() == 2);
     assert!(ui.paused.iter().all(|own| own.away.is_none()));
     assert!(disks.at("E/photos/b.xmp").exists() && ui.old_dates == [1, 0]);

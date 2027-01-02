@@ -45,7 +45,7 @@ pub(crate) fn unpack(thumb: &Thumb) -> Image {
 /// A photo without what the user changed, given its thumbnail.
 pub(crate) fn picture<E>(
     photos: &Columns,
-    plain: &dyn Fn(PhotoId) -> Option<Image>,
+    plain: &(dyn Fn(PhotoId) -> Option<Image> + Sync),
     photo: PhotoId,
     thumb: &Result<Option<Thumb>, E>,
 ) -> Option<Image> {
@@ -168,7 +168,7 @@ pub(crate) fn find(
     snapshot: &Snapshot,
     wide: bool,
     reader: &Reader,
-    plain: &dyn Fn(PhotoId) -> Option<Image>,
+    plain: &(dyn Fn(PhotoId) -> Option<Image> + Sync),
     name: &dyn Fn(PhotoId) -> Option<String>,
     progress: &dyn Fn(usize),
     cancelled: &dyn Fn() -> bool,

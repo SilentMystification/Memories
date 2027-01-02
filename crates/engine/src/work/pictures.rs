@@ -254,8 +254,9 @@ pub(super) fn tiled(picture: &[u8], divisor: heic::Divisor) -> Option<Rgba> {
     }
     let crew = memories_scheduler::Crew::take(2);
     // If another photo has them all, half as many still help.
-    let half = || std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
-    let threads = crew.as_ref().map_or_else(half, |crew| crew.threads());
+    let threads = crew
+        .as_ref()
+        .map_or_else(memories_scheduler::half, |crew| crew.threads());
     // It has threads of its own.
     let _others = memories_faults::fall::others();
     let decoded = image::decode_heic_with(picture, threads).ok()?;
@@ -727,8 +728,9 @@ impl Context {
             let profile = profile(file, &metadata);
             let preview = Some((picture, profile.as_ref()));
             let crew = memories_scheduler::Crew::take(2);
-            let half = || std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
-            let threads = crew.as_ref().map_or_else(half, |crew| crew.threads());
+            let threads = crew
+                .as_ref()
+                .map_or_else(memories_scheduler::half, |crew| crew.threads());
             let split = |count: usize, run: &(dyn Fn(usize) + Sync)| {
                 memories_scheduler::split(threads, count, run);
             };

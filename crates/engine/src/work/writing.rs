@@ -72,7 +72,7 @@ impl Context {
         task: &Asked,
         said: &[(PhotoId, Said)],
         reach: &Reach,
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<(Did, Option<Asked>)> {
         let path = |photo: PhotoId| self.catalog.photo_path(photo).ok();
         let some = |is_empty: bool, rest: Asked| (!is_empty).then_some(rest);

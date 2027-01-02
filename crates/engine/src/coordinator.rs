@@ -80,9 +80,11 @@ const METADATA_BATCH: usize = 64;
 /// threads mostly wait, so their number does not depend on the processor. See
 /// "Disk access" in docs/architecture.md for the measurements.
 const PARALLEL_READS: usize = 16;
-/// Jobs that copy or move photos at the same time, and photos in each. More would
-/// only slow down drives with moving parts.
-const PARALLEL_COPIES: usize = 4;
+/// Jobs that copy or move photos at the same time, and photos in each. Most of the time of a
+/// small file is spent on waiting until the drive has it for certain, which a drive does for many
+/// at once; see "Disk access" in docs/architecture.md. Drives with moving parts get one file
+/// after the other, see `turns.rs`.
+pub(crate) const PARALLEL_COPIES: usize = 8;
 const SHOTS_IN_JOB: usize = 8;
 /// Photos that are exported at the same time. Each needs up to a gigabyte while it is
 /// decoded completely.

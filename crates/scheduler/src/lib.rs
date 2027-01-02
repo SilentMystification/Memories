@@ -15,7 +15,7 @@ mod watch;
 pub use isolate::{crash, isolate, Crash};
 pub use lane::{Job, Lane, LaneConfig, LaneStats, SubmitError, Task, Ticket};
 
-pub use split::{split, Crew};
+pub use split::{each, half, split, Crew};
 pub use watch::{alive, is_given_up, Fallback, Trouble};
 
 use std::time::Duration;

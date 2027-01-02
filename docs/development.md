@@ -56,6 +56,8 @@ cargo test --release -p memories-engine -- --ignored --nocapture --test-threads=
 cargo test --release -p memories-thumbdb -- --ignored --nocapture
 cargo run --release -p memories-codec --example gpu_speed -- PHOTOS/*.jpg
 cargo run --release -p memories-testkit --example disk_speed -- FOLDER_ON_THE_DRIVE
+cargo run --release -p memories-testkit --example copy_speed -- FROM_FOLDER TO_FOLDER
+cargo run --release -p memories-duplicates --example altered_speed
 cargo test --release -p memories-catalog -- --ignored --nocapture
 cargo test --release -p memories-codec -- --ignored --nocapture
 cargo test --release -p memories-duplicates -- --ignored --nocapture

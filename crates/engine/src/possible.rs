@@ -11,6 +11,7 @@ use memories_duplicates::{
     LEAST_CONFIDENCE,
 };
 use memories_log::info;
+use memories_scheduler::{each, half};
 use memories_thumbdb::Reader;
 use std::collections::{HashMap, HashSet};
 
@@ -102,7 +103,7 @@ pub(crate) struct Search<'a> {
     pub photos: &'a Columns,
     pub reader: &'a Reader,
     /// Makes the thumbnail of a photo without what the user changed.
-    pub plain: &'a dyn Fn(PhotoId) -> Option<Image>,
+    pub plain: &'a (dyn Fn(PhotoId) -> Option<Image> + Sync),
     /// The name of a file without its type.
     pub name: &'a dyn Fn(PhotoId) -> Option<String>,
     pub progress: &'a dyn Fn(usize),
@@ -197,7 +198,6 @@ impl Search<'_> {
     ) -> Option<()> {
         let size = ThumbSize::new(64).expect("a valid size");
         let index = Index::new(prints);
-        let mut near = Vec::new();
         for (n, batch) in rows.chunks(BATCH).enumerate() {
             if (self.cancelled)() {
                 return None;
@@ -208,21 +208,27 @@ impl Search<'_> {
                 .map(|row| (self.photos.id[*row as usize], size))
                 .collect();
             let thumbs = self.reader.read_many(&wanted);
-            for ((row, (photo, _)), thumb) in batch.iter().zip(&wanted).zip(thumbs) {
-                let image = match self.photos.edited.contains_key(photo) {
-                    true => (self.plain)(*photo),
-                    false => thumb.ok().flatten().map(|thumb| unpack(&thumb)),
+            let (photos, plain) = (self.photos, self.plain);
+            let thumbs = thumbs.into_iter().map(|thumb| thumb.ok().flatten());
+            let all: Vec<_> = wanted.iter().zip(thumbs).collect();
+            let near = each(half(), &all, |((photo, _), thumb)| {
+                let image = match photos.edited.contains_key(photo) {
+                    true => plain(*photo),
+                    false => thumb.as_ref().map(unpack),
                 };
-                let Some(image) = image.filter(|image| image.width.min(image.height) >= 8) else {
-                    continue;
-                };
-                for print in changed_prints(&image) {
-                    index.near(print, &mut near);
+                let mut near = Vec::new();
+                if let Some(image) = image.filter(|image| image.width.min(image.height) >= 8) {
+                    for print in changed_prints(&image) {
+                        index.near(print, &mut near);
+                    }
                 }
                 near.sort_unstable();
                 near.dedup();
-                near.drain(..)
-                    .for_each(|other| add(*row, rows[other as usize]));
+                near
+            });
+            for (row, near) in batch.iter().zip(near) {
+                near.iter()
+                    .for_each(|other| add(*row, rows[*other as usize]));
             }
         }
         Some(())
@@ -238,11 +244,12 @@ impl Search<'_> {
             }
             (self.progress)(pairs.len() - n * (BATCH / 4));
             let pictures = pictures(photos, self.reader, self.plain, batch);
-            for ((a, b), [first, second]) in batch.iter().zip(pictures) {
-                let (Some(first), Some(second)) = (first, second) else {
-                    continue;
-                };
-                let seen = compare(&first, &second);
+            let seen = each(half(), &pictures, |pair| match pair {
+                [Some(first), Some(second)] => Some(compare(first, second)),
+                _ => None,
+            });
+            for ((a, b), seen) in batch.iter().zip(seen) {
+                let Some(seen) = seen else { continue };
                 let (x, y) = (*a as usize, *b as usize);
                 let mut evidence = Evidence {
                     time: time(photos, x, y),
@@ -276,7 +283,7 @@ impl Search<'_> {
 pub(crate) fn pictures(
     photos: &Columns,
     reader: &Reader,
-    plain: &dyn Fn(PhotoId) -> Option<Image>,
+    plain: &(dyn Fn(PhotoId) -> Option<Image> + Sync),
     pairs: &[(u32, u32)],
 ) -> Vec<[Option<Image>; 2]> {
     let large = ThumbSize::new(256).expect("a valid size");

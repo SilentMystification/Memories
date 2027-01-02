@@ -76,9 +76,15 @@ pub fn split(threads: usize, count: usize, run: &(dyn Fn(usize) + Sync)) {
             run(i);
         }
     };
+    // The helpers are as urgent as this thread, and what they do is a sign of life of its job.
+    let (watched, urgency) = (crate::watch::of_this_thread(), crate::urgency::now());
     let _waited = std::thread::scope(|scope| {
         for _ in 1..threads.min(count) {
-            let helper = fall::helper();
+            let (helper, watched) = (fall::helper(), watched.clone());
+            let work = || {
+                crate::urgency::become_like(urgency);
+                crate::watch::on_behalf(watched, work);
+            };
             // Without another thread, the others do its part.
             let _ = std::thread::Builder::new()
                 .name("split".into())
@@ -88,6 +94,27 @@ pub fn split(threads: usize, count: usize, run: &(dyn Fn(usize) + Sync)) {
         // If one of them crashes, this thread waits for ever, and reads nothing any more.
         fall::waiting()
     });
+}
+
+/// Threads for work in the background that takes long: half of the processors, because others
+/// need some as well.
+pub fn half() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2).min(8))
+}
+
+/// What this gives for each of them, in their order. See [`split`].
+pub fn each<T: Sync, R: Send>(threads: usize, all: &[T], run: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let out: Vec<Mutex<Option<R>>> = all.iter().map(|_| Mutex::new(None)).collect();
+    split(threads, all.len(), &|i| {
+        let done = run(&all[i]);
+        *out[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(done);
+    });
+    let out = out.into_iter().map(|one| one.into_inner());
+    out.map(|one| {
+        one.unwrap_or_else(PoisonError::into_inner)
+            .expect("all parts are done")
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -102,6 +129,8 @@ mod tests {
                 done[i].fetch_add(1, Relaxed);
             });
             assert!(done.iter().all(|done| done.load(Relaxed) == 1));
+            let numbers: Vec<usize> = (0..count).collect();
+            assert_eq!(each(threads, &numbers, |n| *n), numbers);
         }
     }
 

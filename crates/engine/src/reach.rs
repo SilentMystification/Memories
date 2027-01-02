@@ -168,6 +168,41 @@ impl<'a> Reach<'a> {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Like [`Reach::each`], with several files at the same time.
+    pub fn each_at_once<T: Clone + Sync>(
+        &self,
+        files: &[T],
+        path: impl Fn(&T) -> &Path + Sync,
+        stop: &(dyn Fn() -> bool + Sync),
+        act: impl Fn(&T) -> std::io::Result<()> + Sync,
+        failed: impl Fn(&T, std::io::Error) + Sync,
+    ) -> Vec<T> {
+        let rest = Mutex::new(Vec::new());
+        memories_scheduler::split(crate::coordinator::PARALLEL_COPIES, files.len(), &|i| {
+            memories_scheduler::alive();
+            let (file, path) = (&files[i], path(&files[i]));
+            let is_target = |place: &Need| place.target && self.is_known(place);
+            let left = if stop() || self.skips(path) || self.places.iter().any(is_target) {
+                true
+            } else {
+                act(file).is_err_and(|error| {
+                    let lost = self.lost(path) || self.no_target();
+                    if !lost {
+                        failed(file, error);
+                    }
+                    lost
+                })
+            };
+            if left {
+                let mut rest = rest.lock().unwrap_or_else(PoisonError::into_inner);
+                rest.push(i);
+            }
+        });
+        let mut rest = rest.into_inner().unwrap_or_else(PoisonError::into_inner);
+        rest.sort_unstable();
+        rest.into_iter().map(|i| files[i].clone()).collect()
+    }
+
     /// Does something with each of these files. Returns those whose disk is away, and those
     /// that were not begun because it was stopped. `failed` hears of all other failures.
     pub fn each<T: Clone>(

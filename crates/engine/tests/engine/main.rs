@@ -570,15 +570,21 @@ impl Disks {
             dir: dir.to_owned(),
             connected: Default::default(),
         };
-        let connected = disks.connected.clone();
+        let ui = disks.restart();
+        (disks, ui)
+    }
+
+    /// Another process with the same disks. The one before has to be gone.
+    fn restart(&self) -> Ui {
+        let connected = self.connected.clone();
         let volumes: ListVolumes = Arc::new(move || connected.lock().unwrap().clone());
         let (sender, woken) = channel();
         let waker = Arc::new(move || {
             let _ = sender.send(());
         });
-        let data = dir.join("data");
+        let data = self.dir.join("data");
         let engine = Engine::with_volumes(data, GpuImport::Off, None, volumes, waker);
-        (disks, Ui::with_engine(engine, woken))
+        Ui::with_engine(engine, woken)
     }
 
     fn at(&self, letter: &str) -> std::path::PathBuf {
