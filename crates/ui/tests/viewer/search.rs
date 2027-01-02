@@ -166,7 +166,23 @@ fn a_search_shows_what_fits_while_it_is_typed() {
         assert_eq!(test.viewer.is_typing(), waits, "{text}");
     }
     test.until("two", |t| t.shown() == 2);
-    test.write("ay or winter");
+    // A space completes a word, which does not wait. In quotes, behind "or", and behind what
+    // was searched for already, it says nothing new.
+    for (text, waits) in [
+        ("ay", true),
+        (" ", false),
+        (" ", false),
+        ("or ", true),
+        ("\"w ", true),
+    ] {
+        test.write(text);
+        test.frame();
+        assert_eq!(test.viewer.is_typing(), waits, "{text}");
+    }
+    for _ in 0.."  or \"w ".len() {
+        test.input(Input::Key(Key::Backspace));
+    }
+    test.write(" or winter");
     // Enter does not wait.
     test.input(Input::Key(Key::Enter));
     assert!(!test.viewer.is_typing());

@@ -306,8 +306,9 @@ const BADGES_ON: [f32; 2] = [8.5, 12.0];
 /// A badge that hardly fits on its photo fades in with so many logical pixels of room.
 const FITTING: f32 = 14.0;
 
-/// Seconds without a letter after which the text in the search is searched for.
-pub const TYPING_REST: f64 = 0.5;
+/// Seconds without a letter after which the text in the search is searched for, if its last
+/// word may go on. Longer than most people need between two letters.
+pub const TYPING_REST: f64 = 0.3;
 
 /// When a window has to be drawn again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

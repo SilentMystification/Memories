@@ -156,13 +156,21 @@ impl Viewer {
     }
 
     /// Notes a change of the text in the search. It is searched for once nothing has been
-    /// typed for [`TYPING_REST`], because each letter would find something else.
+    /// typed for [`TYPING_REST`], because each letter would find something else. A space
+    /// behind a word says that it is complete, and does not wait.
     pub(super) fn search_after_typing(&mut self) {
         let picker = self.picker.as_ref().filter(|picker| picker.is_search());
         if let Some(picker) = picker.filter(|picker| picker.is_open()) {
             if picker.text != self.typed_search {
-                self.typed_search = picker.text.clone();
-                self.typing = Some(self.now.max(self.input_time) + TYPING_REST);
+                let before = std::mem::replace(&mut self.typed_search, picker.text.clone());
+                let text = &self.typed_search;
+                if self.typing.is_none() && text.trim_end() == before.trim_end() {
+                    // Only a space more or less than what was searched for already.
+                    return;
+                }
+                let complete = text.len() > before.len() && completes_word(text);
+                let rest = if complete { 0.0 } else { TYPING_REST };
+                self.typing = Some(self.now.max(self.input_time) + rest);
             }
         }
     }
@@ -1566,4 +1574,16 @@ impl Viewer {
         };
         self.do_to_all(shared, photos, deed);
     }
+}
+
+/// Whether a space at the end finishes a word that can be searched for. In quotes it is part
+/// of a name, and behind "or" the next word is still missing.
+fn completes_word(text: &str) -> bool {
+    let word = text.split_whitespace().next_back().unwrap_or_default();
+    let joins = ["and", "or", "xor", "not"];
+    text.ends_with(char::is_whitespace)
+        && text.matches('"').count().is_multiple_of(2)
+        && !word.is_empty()
+        && !word.ends_with([':', '(', '!', '&', '|', '^'])
+        && !joins.iter().any(|join| word.eq_ignore_ascii_case(join))
 }

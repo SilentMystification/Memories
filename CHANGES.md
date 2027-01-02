@@ -12,6 +12,7 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- The search starts immediately when you type a space after a word, and sooner when you stop typing.
 - Large search results appear two to three times as fast. If more letters find the same photos, they appear almost at once.
 - If a disk leaves during an import, the number of new photos at the end is now always correct.
 - On Windows, Memories finds new and changed files in your folders many times faster, above all on hard disks.
