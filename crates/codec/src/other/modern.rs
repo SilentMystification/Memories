@@ -72,7 +72,26 @@ fn colors(pixels: Vec<u8>, channels: usize) -> Result<Vec<u8>, Error> {
     })
 }
 
+/// How many tiles a JPEG 2000 file says that it has.
+fn tiles_of_jp2(file: &[u8]) -> Option<u64> {
+    let start = file
+        .windows(4)
+        .position(|own| own == [0xFF, 0x4F, 0xFF, 0x51])?;
+    // The sizes and starts of the picture and of a tile, after a length and the abilities.
+    let numbers = file.get(start + 8..start + 40)?.as_chunks::<4>().0;
+    let number = |i: usize| u32::from_be_bytes(numbers[i]) as u64;
+    let across = |i: usize| {
+        let space = number(i).saturating_sub(number(i + 6));
+        Some(space.div_ceil(Some(number(i + 4)).filter(|size| *size > 0)?))
+    };
+    across(0)?.checked_mul(across(1)?)
+}
+
 fn open_jp2(file: &[u8]) -> Result<hayro_jpeg2000::Image<'_>, Error> {
+    // Each has 14 bytes at least. One with many more would take minutes.
+    if tiles_of_jp2(file).is_some_and(|tiles| tiles > file.len() as u64) {
+        return Err(message("damaged file"));
+    }
     hayro_jpeg2000::Image::new(file, &DecodeSettings::default()).map_err(message)
 }
 

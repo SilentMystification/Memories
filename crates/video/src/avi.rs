@@ -27,9 +27,9 @@ struct Found {
 
 impl Found {
     fn milliseconds(&self) -> u32 {
-        let ms = self.pictures as u64 * 1000 * self.scale as u64;
-        ms.checked_div(self.rate.into())
-            .map_or(0, |ms| ms.min(u32::MAX.into()) as u32)
+        let seconds = self.pictures as u64 * self.scale as u64;
+        let ms = seconds.saturating_mul(1000).checked_div(self.rate.into());
+        ms.map_or(0, |ms| ms.min(u32::MAX.into()) as u32)
     }
 }
 

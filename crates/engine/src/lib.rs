@@ -208,7 +208,6 @@ pub fn begin_anew(library: &Path) -> Result<(), String> {
     memories_catalog::backup::begin_anew(library).map_err(|error| error.to_string())
 }
 
-/// The program ends, though something may hang. That is no failure of the files that are open.
 /// Puts a library that a newer version has changed back to how it was before that, so that a
 /// version that knows only this `format` can open it. It must not be open. Nothing that the user
 /// did is lost: the newer version has never shown it.
@@ -228,6 +227,7 @@ pub fn back_to_format(library: &std::path::Path, format: i64) -> Result<(), Stri
     backup::restore(library, &folder, &before.path).map_err(|error| error.to_string())
 }
 
+/// The program ends, though something may hang. That is no failure of the files that are open.
 pub fn end_in_order() {
     coordinator::end_in_order();
 }

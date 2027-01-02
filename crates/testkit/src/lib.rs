@@ -1,6 +1,7 @@
 //! Deterministic test data: photos with EXIF, videos and large synthetic catalogs.
 
 pub mod catalog;
+pub mod damage;
 pub mod exif;
 pub mod old;
 pub mod photo;

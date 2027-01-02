@@ -11,6 +11,7 @@ pub(crate) use avif::{is_avif, wide as avif_colors};
 
 use crate::image::{message, over_white, Error, Image};
 use ::image::{DynamicImage, ImageFormat, ImageReader};
+use memories_faults::attempt;
 use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
 use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
@@ -151,11 +152,11 @@ fn whole<T: BufRead + Seek>(mut file: T) -> Option<Vec<u8>> {
 
 /// The EXIF of files in which other programs do not find it.
 pub fn exif<T: BufRead + Seek>(kind: Kind, file: T) -> Option<Vec<u8>> {
-    match kind {
+    attempt("the EXIF of a photo", || match kind {
         Kind::JpegXl => modern::exif_of_jxl(&whole(file)?),
         Kind::Photoshop => psd::resource(&whole(file)?, 1058).map(<[u8]>::to_vec),
         _ => None,
-    }
+    })
 }
 
 /// Whether its pixels are decoded the right way up, whatever is said about it.
@@ -164,7 +165,11 @@ pub fn is_turned(kind: Kind) -> bool {
 }
 
 /// As stored, before it is turned. See [`is_turned`].
-pub fn size<T: BufRead + Seek>(kind: Kind, mut file: T) -> Option<(u32, u32)> {
+pub fn size<T: BufRead + Seek>(kind: Kind, file: T) -> Option<(u32, u32)> {
+    attempt("the size of a photo", || size_of(kind, file))
+}
+
+fn size_of<T: BufRead + Seek>(kind: Kind, mut file: T) -> Option<(u32, u32)> {
     match kind {
         Kind::Tiff => Decoder::new(file).ok()?.dimensions().ok(),
         Kind::WebP => Some(image_webp::WebPDecoder::new(file).ok()?.dimensions()),
@@ -190,6 +195,10 @@ pub fn size<T: BufRead + Seek>(kind: Kind, mut file: T) -> Option<(u32, u32)> {
 
 /// The color profile in the file.
 pub(crate) fn icc(file: &[u8]) -> Option<Vec<u8>> {
+    attempt("the colors of a photo", || profile(file))
+}
+
+fn profile(file: &[u8]) -> Option<Vec<u8>> {
     let mut data = Cursor::new(file);
     match kind(&mut data)? {
         Kind::Tiff => {

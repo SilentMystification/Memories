@@ -118,6 +118,11 @@ pub(super) fn decode(file: &[u8]) -> Result<Image, Error> {
         1 => header.width.div_ceil(8),
         _ => header.width * sample,
     };
+    // Two packed bytes are 128 at most.
+    let all = (line as u64 * colors as u64).saturating_mul(header.height as u64);
+    if all > file.len() as u64 * 64 {
+        return Err(damaged());
+    }
     let lines = lines(&mut reader, &header, line, colors).ok_or_else(damaged)?;
     let mut rgb = vec![0; header.width * header.height * 3];
     let mut planes = vec![vec![0; line]; colors];

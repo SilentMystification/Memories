@@ -6,6 +6,7 @@ mod drives;
 mod full_disk;
 mod grouping;
 mod importing;
+mod killed;
 mod library;
 mod lightroom;
 mod pictures;

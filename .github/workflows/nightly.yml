@@ -1,0 +1,62 @@
+# Each night, long searches for what nobody knows about: files that were changed at random are
+# given to all readers, and a real process is ended at random moments. The usual tests do a
+# little of the same. Each night begins with another number, which is in the output.
+#
+# GitHub starts this only from the file on `main`, and for the code there. By hand it can look
+# at any branch: Actions, "Nightly", "Run workflow". What fails: the file is in the artifact
+# "bad-files", and belongs into a test once it is repaired.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  search:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, crate: codec, test: codec, name: "search::", times: 300 }
+          - { os: ubuntu-latest, crate: video, test: video, name: "search::", times: 300 }
+          - { os: ubuntu-latest, crate: engine, test: engine, name: "killed::", times: 200 }
+          - { os: windows-latest, crate: engine, test: engine, name: "killed::", times: 100 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: false
+      - run: cargo test -p memories-${{ matrix.crate }} --test ${{ matrix.test }} --no-run
+      - name: Search
+        run: |
+          # A file that asks for more memory than this has to be refused.
+          if [ "$RUNNER_OS" = Linux ]; then ulimit -v $((12 << 20)); fi
+          export MEMORIES_SEED=$((GITHUB_RUN_NUMBER * 1000000))
+          export MEMORIES_BAD_FILES="$RUNNER_TEMP/bad-files"
+          echo "seed $MEMORIES_SEED"
+          cargo test -p memories-${{ matrix.crate }} --test ${{ matrix.test }} -- ${{ matrix.name }}
+        env:
+          MEMORIES_CHAOS: ${{ matrix.times }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bad-files-${{ matrix.crate }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/bad-files
+          if-no-files-found: ignore

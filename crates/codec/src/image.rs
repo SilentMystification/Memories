@@ -168,6 +168,13 @@ pub fn is_heic(head: &[u8]) -> bool {
     head.get(4..8) == Some(b"ftyp") && brands.contains(&brand) && !other::is_avif(head)
 }
 
+/// Runs a decoder that is not ours. Some of them panic for a damaged file, and that must not
+/// end the work on other photos.
+pub(crate) fn foreign<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    let done = memories_faults::catch("a decoder", run);
+    done.unwrap_or_else(|fault| Err(Error::Decode(fault.text)))
+}
+
 /// Opens a HEIC file and reads its headers. Also works with an open file, of
 /// which it then reads only the necessary parts.
 pub fn heic_decoder<T: ZByteReaderTrait>(file: T) -> Result<HeifDecoder<T>, Error> {
@@ -188,8 +195,10 @@ fn heic_decoder_with<T: ZByteReaderTrait>(
         .hvec_set_use_videotoolbox(false)
         .set_hevc_max_mdat_size(1 << 30);
     let mut decoder = HeifDecoder::new_with_options(file, options);
-    let result = decoder.decode_headers();
-    result.map_err(|error| Error::Decode(format!("{error:?}")))?;
+    foreign(|| {
+        let result = decoder.decode_headers();
+        result.map_err(|error| Error::Decode(format!("{error:?}")))
+    })?;
     Ok(decoder)
 }
 
@@ -297,7 +306,7 @@ pub fn decode_reduced(file: &[u8], longest: u32) -> Result<Image, Error> {
     } else if is_heic(file) {
         decode_heic(file, 1)?
     } else if let Some(kind) = other::kind_of(file) {
-        other::decode(kind, file)?
+        foreign(|| other::decode(kind, file))?
     } else {
         let (width, height, rgb) = decode_jpeg(file, size, longest, ColorSpace::RGB)?;
         Image { width, height, rgb }
@@ -359,7 +368,7 @@ fn decode_jpeg(
     let scale = scales.into_iter().find(enough).map(|(_, scale)| scale);
     let options = jpeg_options(scale).jpeg_set_out_colorspace(colors);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(file), options);
-    let pixels = decoder.decode().map_err(message)?;
+    let pixels = foreign(|| decoder.decode().map_err(message))?;
     let (width, height) = decoder
         .output_dimensions()
         .ok_or_else(|| message("no size"))?;
@@ -384,9 +393,10 @@ pub fn heic_planes(file: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
 
 fn decode_heic(file: &[u8], threads: usize) -> Result<Image, Error> {
     let mut decoder = heic_decoder_with(ZCursor::new(file), threads)?;
-    let pixels = decoder
-        .decode()
-        .map_err(|e| Error::Decode(format!("{e:?}")))?;
+    let pixels = foreign(|| {
+        let pixels = decoder.decode();
+        pixels.map_err(|e| Error::Decode(format!("{e:?}")))
+    })?;
     let (width, height) = heic_size(&decoder).ok_or_else(|| message("no size"))?;
     let color = decoder.colorspace().ok_or_else(|| message("no color"))?;
     let rgb = match color {

@@ -4,6 +4,7 @@ use super::{kind, Kind};
 use crate::image::over_white;
 use gif::DisposalMethod;
 use image_webp::WebPDecoder;
+use memories_faults::attempt;
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -79,6 +80,10 @@ fn read(kind: Kind, file: &Arc<[u8]>) -> Option<Reader> {
 impl Moving {
     /// `None` if the file has only one picture, or is of another kind.
     pub fn open(file: Vec<u8>) -> Option<Self> {
+        attempt("a moving picture", || Self::read(file))
+    }
+
+    fn read(file: Vec<u8>) -> Option<Self> {
         let kind = kind(&mut Cursor::new(&file[..]))?;
         let file: Arc<[u8]> = file.into();
         let reader = read(kind, &file)?;
@@ -127,6 +132,10 @@ impl Moving {
     /// RGBA of a picture on white. This is fast for the next one, but all between the last one
     /// and this one have to be decoded, or all from the start. `stop` ends that.
     pub fn picture(&mut self, number: usize, stop: impl Fn() -> bool) -> Option<Vec<u8>> {
+        attempt("a moving picture", || self.decode(number, stop))
+    }
+
+    fn decode(&mut self, number: usize, stop: impl Fn() -> bool) -> Option<Vec<u8>> {
         if number < self.next {
             let kind = match self.reader {
                 Reader::Gif(_) => Kind::Gif,

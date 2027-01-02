@@ -12,6 +12,7 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- Damaged HEIC, JPEG 2000, AVIF and Photoshop files do not stop or delay the work on other photos.
 - Memories slowly reads all photos again in the background, and tells you if a disk has damaged one.
 - Memories tells you if all backups are on the disk of your library, or if the other copy is old.
 - If a new version does not start two times, the version before and your library from then return by themselves.

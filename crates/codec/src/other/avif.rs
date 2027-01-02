@@ -219,6 +219,10 @@ fn turned(image: Image, turn: Turn) -> Image {
 }
 
 fn decode_av1(data: Vec<u8>, numbers: Option<([u16; 3], bool)>) -> Result<Image, Error> {
+    if data.is_empty() {
+        // With debug assertions, the decoder ends the process.
+        return Err(message("damaged file"));
+    }
     let mut settings = Settings::new();
     // One thread, because the caller works on several photos at once.
     settings.set_n_threads(1);

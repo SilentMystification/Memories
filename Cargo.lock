@@ -1711,6 +1711,7 @@ dependencies = [
  "jpeg-encoder",
  "jxl-oxide",
  "memories-core",
+ "memories-faults",
  "memories-gpu",
  "memories-testkit",
  "png",
