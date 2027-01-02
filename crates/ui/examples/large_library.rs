@@ -162,6 +162,20 @@ fn main() {
         app.until("1% of the photos get a keyword", 1.0, has);
         app.viewer.input(&mut app.shared, Input::Key(Key::Undo));
         app.until("undone", 1.0, |app| !has(app));
+        for text in [
+            "ca",
+            "camera 3",
+            "family",
+            "rome",
+            "italy 2019",
+            "img_00012",
+            "qwxz",
+        ] {
+            app.shared.search(text);
+            app.until(&format!("search: {text}"), 1.0, |app| {
+                app.viewer.scene().search == text
+            });
+        }
         let start = Instant::now();
         drop(app);
         say("closed", start);

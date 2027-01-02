@@ -201,6 +201,16 @@ impl Importers {
         })
     }
 
+    /// For a search in so many photos.
+    pub fn cards_for(&self, photos: usize) -> Cards {
+        /// With fewer, the processor is done before a card is ready.
+        const MANY: usize = 5000;
+        match self.mode != GpuImport::Any && photos < MANY {
+            true => Cards::default(),
+            false => self.cards(),
+        }
+    }
+
     /// The same for the models.
     pub fn cards(&self) -> Cards {
         Cards {

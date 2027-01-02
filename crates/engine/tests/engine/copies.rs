@@ -271,7 +271,8 @@ fn the_user_decides_about_what_may_be_the_same_picture() {
     write_png(&path("IMG_0001-edited.png"), &part);
     write_png(&path("turned.png"), &original(3).oriented(6));
 
-    let mut ui = Ui::start(&data);
+    // A graphics card helps, if there is one.
+    let mut ui = Ui::with_gpus(&data, GpuImport::Any);
     ui.engine.add_folder(photos.clone());
     ui.until("thumbnails on the disk", |ui| {
         let prints = &ui.scene.snapshot.photos.fingerprint;

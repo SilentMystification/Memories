@@ -12,10 +12,11 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- The search shows photos and suggestions two to ten times as fast in very large libraries.
 - On Windows, thumbnails that are not in memory come from the disk up to ten times as fast.
 - Lens corrections, merged exposures and the depth of 3D pictures are ready in approximately three quarters of the time.
 - Copies to a second disk are up to six times as fast, because Memories copies some files at the same time.
-- "Find duplicates" finds altered copies approximately five times as fast on computers with many processors.
+- "Find duplicates" finds altered copies much faster. A fast graphics card helps.
 - On hard disks with moving parts, Memories reads and copies photos one after the other, which is faster there.
 - If a photo or video makes a decoder crash, Memories continues, leaves out the file, and tells you.
 - Memories uses fewer threads when it rests, and an import slows down your other programs less.

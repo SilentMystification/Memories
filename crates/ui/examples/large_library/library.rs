@@ -23,7 +23,15 @@ pub fn make(count: usize, data: &Path) {
             modified: p.taken,
             taken: Some(p.taken),
             device: Some(format!("Camera {}", p.device)),
-            location: None,
+            // Half of them, as often as people are somewhere else.
+            location: (p.id % 2 == 0).then(|| {
+                let mut place = Rng(p.taken as u64 / 86_400 / 3);
+                let degrees = |from: i32, n: u64| from * 1_000_000 + n as i32;
+                [
+                    degrees(38, place.below(14_000_000)),
+                    degrees(-5, place.below(25_000_000)),
+                ]
+            }),
             width: p.width,
             height: p.height,
             duration: 0,

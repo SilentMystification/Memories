@@ -10,6 +10,8 @@
 use crate::{Fingerprint, BANDS, MAX_NEIGHBORS};
 use memories_codec::image::Image;
 use memories_core::unturned;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A part of a picture, in shares of its width and height.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,7 +32,7 @@ const WHOLE: Part = Part {
 /// Most differing bits. More than between unchanged copies, because a turned or cropped
 /// thumbnail is not exactly the thumbnail of the turned or cropped photo. Some pairs with more
 /// than 9 have no band in common and are overlooked.
-const MOST_BITS: u32 = 14;
+pub(crate) const MOST_BITS: u32 = 14;
 
 /// Usual shapes that photos are cropped to.
 const SHAPES: [f32; 6] = [1.0, 5.0 / 4.0, 4.0 / 3.0, 3.0 / 2.0, 16.0 / 9.0, 4.0 / 5.0];
@@ -101,14 +103,14 @@ fn cells(image: &Image, part: Part, columns: usize, rows: usize) -> Vec<[f32; 3]
 
 /// The brightness of a picture, added up from the top left corner, so that the sum over any
 /// part of it takes four look-ups.
-struct Sums {
+pub struct Sums {
     width: usize,
-    height: usize,
-    sums: Vec<f32>,
+    pub(crate) sums: Vec<f32>,
 }
 
 impl Sums {
-    fn new(image: &Image) -> Self {
+    /// Of a thumbnail of 64 pixels.
+    pub fn new(image: &Image) -> Self {
         let (width, height) = (image.width as usize, image.height as usize);
         let row = width + 1;
         let mut sums = vec![0.0; row * (height + 1)];
@@ -119,80 +121,119 @@ impl Sums {
                 sums[(y + 1) * row + x + 1] = sums[y * row + x + 1] + sum;
             }
         }
-        Self {
-            width,
-            height,
-            sums,
-        }
+        Self { width, sums }
     }
 
-    /// All above and to the left of a place, given in shares.
-    fn until(&self, x: f32, y: f32) -> f32 {
-        let x = (x * self.width as f32).clamp(0.0, self.width as f32);
-        let y = (y * self.height as f32).clamp(0.0, self.height as f32);
-        let (left, top) = (
-            (x as usize).min(self.width - 1),
-            (y as usize).min(self.height - 1),
-        );
-        let (u, v) = (x - left as f32, y - top as f32);
-        let row = self.width + 1;
-        let at = top * row + left;
-        let above = self.sums[at] * (1.0 - u) + self.sums[at + 1] * u;
-        let below = self.sums[at + row] * (1.0 - u) + self.sums[at + row + 1] * u;
-        above * (1.0 - v) + below * v
+    pub(crate) fn size(&self) -> (u32, u32) {
+        let rows = self.sums.len() / (self.width + 1);
+        (self.width as u32, rows as u32 - 1)
     }
 }
 
-/// The fingerprint that the turned part of a picture would have, as [`Fingerprint::new`] makes
-/// it from a thumbnail of 32 pixels. `shape` is that of the result.
-fn print_of(sums: &Sums, orientation: u16, part: Part, shape: f32) -> Fingerprint {
-    let (width, height) = grid_for(shape, 32);
-    // The same whole pixels as there: where each cell begins and ends.
-    let ends = |count: usize, pixels: usize| -> Vec<f32> {
-        let both = (0..count).flat_map(|i| {
-            let from = i * pixels / count;
-            let to = ((i + 1) * pixels).div_ceil(count).max(from + 1);
-            [from, to]
-        });
-        both.map(|at| at as f32 / pixels as f32).collect()
-    };
-    let grid = |columns: usize, rows: usize| -> Vec<f32> {
-        let (across, down) = (ends(columns, width), ends(rows, height));
-        // Each corner is looked up once.
-        let mut corners = Vec::with_capacity(across.len() * down.len());
-        for y in &down {
-            corners.extend(across.iter().map(|x| {
-                let [x, y] = unturned(orientation, [*x, *y]);
-                sums.until(part.x + part.w * x, part.y + part.h * y)
-            }));
+/// Where the edges of cells lie in one direction: the pixel before each, and how far behind
+/// it. Two for each cell.
+type Edges = Vec<(u32, f32)>;
+
+/// A grid of cells laid over a turned part of a picture.
+#[derive(Debug)]
+pub(crate) struct Grid {
+    pub across: Edges,
+    pub down: Edges,
+    /// The part is turned by a quarter: a row of the grid is a column of the picture.
+    pub swapped: bool,
+    /// One divided by the size of a cell, for each column and for each row of the grid.
+    pub columns: Vec<f32>,
+    pub rows: Vec<f32>,
+}
+
+impl Grid {
+    /// As [`Fingerprint::new`] lays it over a thumbnail of 32 pixels with this `shape`.
+    fn new(
+        (columns, rows): (usize, usize),
+        size: (u32, u32),
+        orientation: u16,
+        part: Part,
+        shape: f32,
+    ) -> Self {
+        let (width, height) = grid_for(shape, 32);
+        // The same whole pixels as there: where each cell begins and ends.
+        let ends = |count: usize, pixels: usize| -> Vec<f32> {
+            let both = (0..count).flat_map(|i| {
+                let from = i * pixels / count;
+                let to = ((i + 1) * pixels).div_ceil(count).max(from + 1);
+                [from, to]
+            });
+            both.map(|at| at as f32 / pixels as f32).collect()
+        };
+        let (x, y) = (ends(columns, width), ends(rows, height));
+        let swapped = orientation >= 5;
+        let edge = |at: f32, pixels: u32| {
+            let at = (at * pixels as f32).clamp(0.0, pixels as f32);
+            let before = (at as u32).min(pixels - 1);
+            (before, at - before as f32)
+        };
+        // Each direction of the picture depends on one direction of the grid only.
+        let (along_x, along_y) = if swapped { (&y, &x) } else { (&x, &y) };
+        let place = |at: f32| unturned(orientation, [at, at]);
+        let across = along_x.iter().map(|at| part.x + part.w * place(*at)[0]);
+        let down = along_y.iter().map(|at| part.y + part.h * place(*at)[1]);
+        let sizes = |ends: &[f32]| -> Vec<f32> {
+            let cells = ends.as_chunks::<2>().0.iter();
+            cells.map(|[from, to]| 1.0 / (to - from)).collect()
+        };
+        Self {
+            across: across.map(|at| edge(at, size.0)).collect(),
+            down: down.map(|at| edge(at, size.1)).collect(),
+            swapped,
+            columns: sizes(&x),
+            rows: sizes(&y),
         }
-        let mut out = Vec::with_capacity(columns * rows);
-        for row in 0..rows {
-            for column in 0..columns {
-                let at =
-                    |x: usize, y: usize| corners[(2 * row + y) * across.len() + 2 * column + x];
-                // Turned, a corner can be another one, which only changes the sign.
-                let sum = at(1, 1) - at(0, 1) - at(1, 0) + at(0, 0);
-                let area = (across[2 * column + 1] - across[2 * column])
-                    * (down[2 * row + 1] - down[2 * row]);
-                out.push(sum.abs() / area);
+    }
+
+    /// The brightness of each cell, row by row.
+    fn cells<const CELLS: usize>(&self, sums: &Sums) -> [f32; CELLS] {
+        let mut out = [0.0; CELLS];
+        let row = sums.width + 1;
+        // All above and to the left of each corner, for the two edges of a line of cells.
+        let mut corners = [[0.0f32; 18]; 2];
+        for (j, edges) in self.down.as_chunks::<2>().0.iter().enumerate() {
+            for (corners, (top, v)) in corners.iter_mut().zip(edges) {
+                let above = &sums.sums[*top as usize * row..][..row];
+                let below = &sums.sums[(*top as usize + 1) * row..][..row];
+                for (corner, (left, u)) in corners.iter_mut().zip(&self.across) {
+                    let left = *left as usize;
+                    let above = above[left] * (1.0 - u) + above[left + 1] * u;
+                    let below = below[left] * (1.0 - u) + below[left + 1] * u;
+                    *corner = above * (1.0 - v) + below * v;
+                }
+            }
+            for i in 0..self.across.len() / 2 {
+                let (from, to) = (2 * i, 2 * i + 1);
+                // Mirrored, a corner can be another one, which only changes the sign.
+                let sum = corners[1][to] - corners[1][from] - corners[0][to] + corners[0][from];
+                let (column, row) = if self.swapped { (j, i) } else { (i, j) };
+                let scale = self.columns[column] * self.rows[row];
+                out[row * self.columns.len() + column] = sum.abs() * scale;
             }
         }
         out
-    };
-    Fingerprint::from_grids(&grid(9, 8), &grid(8, 9))
+    }
 }
 
-/// The fingerprints that changed copies of a photo would have, from its thumbnail of 64 pixels.
-pub fn changed_prints(image: &Image) -> Vec<Fingerprint> {
-    let sums = Sums::new(image);
-    let whole = shape(image);
+/// The two grids of each change that is looked for, for thumbnails of one size.
+pub(crate) type Changed = Vec<[Grid; 2]>;
+
+fn changed(size: (u32, u32)) -> Changed {
+    let whole = size.0 as f32 / size.1 as f32;
+    let grids = |orientation: u16, part: Part, shape: f32| {
+        [(9, 8), (8, 9)].map(|cells| Grid::new(cells, size, orientation, part, shape))
+    };
     let turned = |orientation: u16| {
         let shape = if orientation >= 5 { 1.0 / whole } else { whole };
-        print_of(&sums, orientation, WHOLE, shape)
+        grids(orientation, WHOLE, shape)
     };
-    let mut out: Vec<Fingerprint> = (2..=8).map(turned).collect();
-    let mut add = |part: Part| out.push(print_of(&sums, 1, part, whole * part.w / part.h));
+    let mut out: Changed = (2..=8).map(turned).collect();
+    let mut add = |part: Part| out.push(grids(1, part, whole * part.w / part.h));
     parts(whole, whole).into_iter().skip(1).for_each(&mut add);
     // The shape of a small thumbnail is not exact.
     let other = SHAPES.iter().filter(|s| (*s / whole).ln().abs() > 0.06);
@@ -200,20 +241,42 @@ pub fn changed_prints(image: &Image) -> Vec<Fingerprint> {
     out
 }
 
-/// To look up fingerprints that are close to one.
-pub struct Index<'a> {
-    prints: &'a [Fingerprint],
-    /// For each band, all of them ordered by it.
-    bands: Vec<Band>,
+/// Makes the fingerprints that changed copies of a photo would have. Where to look in a
+/// thumbnail depends on its size only, and is kept: most photos have one of a few sizes.
+#[derive(Default)]
+pub struct Changes(Mutex<HashMap<(u32, u32), Arc<Changed>>>);
+
+impl Changes {
+    pub(crate) fn of(&self, size: (u32, u32)) -> Arc<Changed> {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known
+            .entry(size)
+            .or_insert_with(|| Arc::new(changed(size)))
+            .clone()
+    }
+
+    pub fn prints(&self, sums: &Sums) -> Vec<Fingerprint> {
+        let of = |[across, down]: &[Grid; 2]| {
+            Fingerprint::from_grids(&across.cells::<72>(sums), &down.cells::<72>(sums))
+        };
+        self.of(sums.size()).iter().map(of).collect()
+    }
 }
 
-struct Band {
-    order: Vec<u32>,
+/// To look up fingerprints that are close to one.
+pub struct Index<'a> {
+    pub(crate) prints: &'a [Fingerprint],
+    /// For each band, all of them ordered by it.
+    pub(crate) bands: Vec<Band>,
+}
+
+pub(crate) struct Band {
+    pub order: Vec<u32>,
     /// Half of each fingerprint, in the same order. Beside each other in memory they are
     /// compared many times faster, and nearly all others differ enough in one half.
-    halves: Vec<u64>,
+    pub halves: Vec<u64>,
     /// Where each value of the band begins.
-    starts: Vec<u32>,
+    pub starts: Vec<u32>,
 }
 
 impl<'a> Index<'a> {

@@ -16,6 +16,7 @@ use memories_cluster::Level;
 use memories_core::PhotoId;
 use memories_places::kilometers;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
@@ -266,17 +267,87 @@ pub(crate) fn with_guesses(mut snapshot: Snapshot) -> Snapshot {
     snapshot
 }
 
-/// The places of all photos at a level. Guesses have none at a level that is too fine.
-pub(crate) fn keys(photos: &Columns, level: Level) -> Vec<Option<i64>> {
-    let mut keys: Vec<Option<i64>> =
-        memories_places::keys(photos.location.iter().copied(), level).collect();
-    for (photo, finest) in &photos.guessed {
-        let finest = level_of(*finest);
-        if let Some(row) = photos.position(*photo).filter(|_| level < finest) {
-            keys[row] = None;
+/// The places of all photos. There are far fewer places than photos, so whoever looks for one
+/// looks through `places` first.
+#[derive(Default)]
+pub(crate) struct Located {
+    /// For each photo, which of `places` it is at.
+    pub rows: Vec<u32>,
+    /// The keys at each of [`Level::ALL`]. The first one is nowhere.
+    pub places: Vec<[Option<i64>; 6]>,
+}
+
+impl Located {
+    /// Kept until somebody asks about other photos: each letter that is typed into the search
+    /// asks about the same ones.
+    pub fn of(photos: &Arc<Columns>) -> Arc<Self> {
+        static LAST: Mutex<Option<(Weak<Columns>, Arc<Located>)>> = Mutex::new(None);
+        let last = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        let asked = Arc::downgrade(photos);
+        if let Some((of, located)) = &*last() {
+            if of.ptr_eq(&asked) {
+                return located.clone();
+            }
         }
+        let located = Arc::new(Self::new(photos));
+        *last() = Some((asked, located.clone()));
+        located
     }
-    keys
+
+    fn new(photos: &Columns) -> Self {
+        let mut places = vec![[None; 6]];
+        let mut numbers = HashMap::from([(places[0], 0)]);
+        let mut number = |keys: [Option<i64>; 6]| {
+            *numbers.entry(keys).or_insert_with(|| {
+                places.push(keys);
+                places.len() as u32 - 1
+            })
+        };
+        let mut known: HashMap<[i32; 2], u32> = HashMap::new();
+        // Photos of the same moment are next to each other.
+        let mut last = (NO_LOCATION, 0);
+        let rows = photos.location.iter().map(|location| {
+            if *location == NO_LOCATION {
+                return 0;
+            }
+            let rounded = memories_places::rounded(*location);
+            if last.0 != rounded {
+                let keys = |level| memories_places::keys([*location].into_iter(), level).next();
+                let place = || number(Level::ALL.map(|level| keys(level).flatten()));
+                last = (rounded, *known.entry(rounded).or_insert_with(place));
+            }
+            last.1
+        });
+        let mut rows: Vec<u32> = rows.collect();
+        // Guesses have none at a level that is too fine.
+        let all = places.clone();
+        let mut number = |keys: [Option<i64>; 6]| {
+            *numbers.entry(keys).or_insert_with(|| {
+                places.push(keys);
+                places.len() as u32 - 1
+            })
+        };
+        for (photo, finest) in &photos.guessed {
+            let Some(row) = photos.position(*photo) else {
+                continue;
+            };
+            let mut keys = all[rows[row] as usize];
+            for (key, level) in keys.iter_mut().zip(Level::ALL) {
+                *key = key.filter(|_| level >= level_of(*finest));
+            }
+            rows[row] = number(keys);
+        }
+        Self { rows, places }
+    }
+
+    /// The place of each photo at a level.
+    pub fn keys(&self, level: Level) -> impl Iterator<Item = Option<i64>> + '_ {
+        let at = Level::ALL.iter().position(|other| *other == level);
+        let at = at.expect("all levels are in there");
+        self.rows
+            .iter()
+            .map(move |row| self.places[*row as usize][at])
+    }
 }
 
 fn level_of(finest: Finest) -> Level {
@@ -625,7 +696,8 @@ mod tests {
         assert_eq!([finest(2), finest(4), finest(5)], expected);
         assert_eq!([finest(1), finest(6)], [None; 2], "known, and nothing near");
         let has = |level| -> Vec<bool> {
-            let keys = keys(&new.photos, level).into_iter();
+            let located = Located::of(&new.photos);
+            let keys = located.keys(level);
             keys.map(|key| key.is_some()).collect()
         };
         assert_eq!(has(Level::Town), [true, false, true, false, false, false]);

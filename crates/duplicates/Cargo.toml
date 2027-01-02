@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 memories-codec.workspace = true
 memories-core.workspace = true
+memories-faults.workspace = true
+memories-gpu.workspace = true
 
 [dev-dependencies]
 jpeg-encoder.workspace = true

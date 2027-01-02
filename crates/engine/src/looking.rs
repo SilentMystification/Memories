@@ -154,8 +154,11 @@ impl Looks {
         let scale = 4000.0 / largest;
         let apart: Vec<i16> = apart.iter().map(|a| (a * scale).round() as i16).collect();
         let least = (least * scale).floor() as i32;
-        let mut out = Vec::new();
-        for block in &self.blocks {
+        // The user waits, and a million photos are half a gigabyte.
+        let crew = memories_scheduler::Crew::take(2);
+        let threads = crew.as_ref().map_or(1, |crew| crew.threads());
+        let found = memories_scheduler::each(threads, &self.blocks, |block| {
+            let mut out = Vec::new();
             let each = block.photos.iter().zip(block.numbers.chunks(self.width));
             for (&photo, numbers) in each {
                 let like: i32 = (apart.iter().zip(numbers))
@@ -165,8 +168,9 @@ impl Looks {
                     out.push(photo);
                 }
             }
-        }
-        out
+            out
+        });
+        found.concat()
     }
 }
 

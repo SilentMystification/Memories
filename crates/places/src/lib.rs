@@ -275,6 +275,11 @@ fn is_somewhere([latitude, longitude]: [i32; 2]) -> bool {
     latitude.unsigned_abs() <= 90_000_000 && longitude.unsigned_abs() <= 180_000_000
 }
 
+/// Locations for which this is the same are at the same place.
+pub fn rounded(location: [i32; 2]) -> [i32; 2] {
+    location.map(|v| v.div_euclid(STEP) * STEP + STEP / 2)
+}
+
 /// For each location in millionths of a degree, the key of the place at a level, or
 /// `None` if it is unknown or far from everything. A key stays the same in newer
 /// versions of the table.
@@ -291,7 +296,7 @@ pub fn keys(
         if !is_somewhere(location) {
             return None;
         }
-        let rounded = location.map(|v| v.div_euclid(STEP) * STEP + STEP / 2);
+        let rounded = rounded(location);
         if last.0 != rounded {
             let found = known.entry(rounded).or_insert_with(|| nearest(rounded));
             last = (rounded, key(found, level));

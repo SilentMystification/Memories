@@ -1,7 +1,7 @@
 //! Searches the whole library for copies of the same picture.
 
 use crate::brackets::exposed_differently;
-use crate::possible::{pictures, Search};
+use crate::possible::{pictures, Search, Sources};
 use memories_catalog::{Columns, Condition, Role, Snapshot, NO_DATE, NO_DEVICE};
 use memories_codec::{bc1, image::Image};
 use memories_core::{PhotoId, ThumbSize};
@@ -167,13 +167,12 @@ fn by_colors(
 pub(crate) fn find(
     snapshot: &Snapshot,
     wide: bool,
-    reader: &Reader,
-    plain: &(dyn Fn(PhotoId) -> Option<Image> + Sync),
-    name: &dyn Fn(PhotoId) -> Option<String>,
+    sources: Sources,
     progress: &dyn Fn(usize),
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Found> {
     let photos = &snapshot.photos;
+    let Sources { reader, plain, .. } = sources;
     let cancelled = &|| {
         memories_scheduler::alive();
         cancelled()
@@ -305,9 +304,7 @@ pub(crate) fn find(
     let possible = if wide {
         let search = Search {
             photos,
-            reader,
-            plain,
-            name,
+            sources,
             progress,
             cancelled,
         };

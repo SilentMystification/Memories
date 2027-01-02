@@ -19,6 +19,7 @@ use crate::lightroom::{self, Outcome};
 use crate::looking::{self, Gallery, OpenLooker};
 use crate::people::{self, guess_people, Eyes, FaceModelNews, OpenFaces, PeopleGuess};
 use crate::phones;
+use crate::possible::Sources;
 use crate::possible::{self, Compared};
 use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
 use crate::reach::{Need, Reach};
@@ -997,11 +998,15 @@ impl Context {
                     let path = self.catalog.photo_path(photo).ok()?;
                     Some(path.file_stem()?.to_string_lossy().into_owned())
                 };
+                let cards = |photos| self.hands.now().cards_for(photos);
                 let search = || {
-                    let reader = &self.reader;
-                    duplicates::find(
-                        snapshot, *wide, reader, &plain, &name, &progress, &cancelled,
-                    )
+                    let sources = Sources {
+                        reader: &self.reader,
+                        plain: &plain,
+                        name: &name,
+                        cards: &cards,
+                    };
+                    duplicates::find(snapshot, *wide, sources, &progress, &cancelled)
                 };
                 let found = guarded(search).map(|found| {
                     let photos = |set: &DuplicateSet| set.photos.clone();

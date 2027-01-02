@@ -239,8 +239,12 @@ pub(crate) fn place_keys<'a>(
         .collect();
     levels.sort_unstable();
     levels.dedup();
+    if levels.is_empty() {
+        return Vec::new();
+    }
+    let located = crate::travel::Located::of(&snapshot.photos);
     let keys = |level| {
-        let keys = crate::travel::keys(&snapshot.photos, level).into_iter();
+        let keys = located.keys(level);
         keys.map(|key| key.unwrap_or(NO_KEY)).collect()
     };
     levels

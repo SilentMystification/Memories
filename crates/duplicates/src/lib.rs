@@ -11,11 +11,13 @@
 //!
 //! Everything works on thumbnails, so originals are not read again.
 
+mod card;
 mod possible;
 mod small;
 
+pub use card::{NotFound, OnCard, Pending, AT_ONCE};
 pub use possible::{
-    changed_prints, compare, confidence, same_name, Comparison, Evidence, Index, Part, Time,
+    compare, confidence, same_name, Changes, Comparison, Evidence, Index, Part, Sums, Time,
     LEAST_CONFIDENCE,
 };
 pub use small::{near, Small};

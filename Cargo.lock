@@ -1734,6 +1734,8 @@ dependencies = [
  "jpeg-encoder",
  "memories-codec",
  "memories-core",
+ "memories-faults",
+ "memories-gpu",
  "memories-scheduler",
  "memories-testkit",
 ]

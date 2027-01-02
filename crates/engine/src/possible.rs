@@ -7,18 +7,21 @@ use memories_catalog::{Columns, NO_DATE, NO_DEVICE};
 use memories_codec::image::{Image, Rgba};
 use memories_core::{PhotoId, ThumbSize};
 use memories_duplicates::{
-    changed_prints, compare, confidence, same_name, Comparison, Evidence, Fingerprint, Index, Time,
-    LEAST_CONFIDENCE,
+    compare, confidence, same_name, Changes, Comparison, Evidence, Fingerprint, Index, NotFound,
+    OnCard, Pending, Sums, Time, AT_ONCE, LEAST_CONFIDENCE,
 };
-use memories_log::info;
+use memories_log::{info, warn};
+use memories_nets::Cards;
 use memories_scheduler::{each, half};
 use memories_thumbdb::Reader;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 /// Pairs whose pictures are compared, which takes about a millisecond each.
 const MOST_COMPARED: usize = 40_000;
 /// Nobody goes through more. The most likely ones are kept.
 const MOST_FOUND: usize = 1000;
+const _: () = assert!(BATCH <= AT_ONCE);
 /// Others with the same time or name that a photo is compared with.
 const NEIGHBORS: usize = 8;
 
@@ -99,13 +102,21 @@ fn can_be(photos: &Columns, a: usize, b: usize) -> bool {
         && photos.told_same(photos.id[a], photos.id[b]).is_none()
 }
 
-pub(crate) struct Search<'a> {
-    pub photos: &'a Columns,
+/// What a search asks.
+#[derive(Clone, Copy)]
+pub(crate) struct Sources<'a> {
     pub reader: &'a Reader,
     /// Makes the thumbnail of a photo without what the user changed.
     pub plain: &'a (dyn Fn(PhotoId) -> Option<Image> + Sync),
     /// The name of a file without its type.
     pub name: &'a dyn Fn(PhotoId) -> Option<String>,
+    /// The graphics cards that may help with so many photos.
+    pub cards: &'a dyn Fn(usize) -> Cards,
+}
+
+pub(crate) struct Search<'a> {
+    pub photos: &'a Columns,
+    pub sources: Sources<'a>,
     pub progress: &'a dyn Fn(usize),
     pub cancelled: &'a dyn Fn() -> bool,
 }
@@ -196,42 +207,82 @@ impl Search<'_> {
         prints: &[Fingerprint],
         add: &mut dyn FnMut(u32, u32),
     ) -> Option<()> {
-        let size = ThumbSize::new(64).expect("a valid size");
         let index = Index::new(prints);
+        let changes = Changes::default();
+        let on_processor = |photos: &[Small]| {
+            each(half(), photos, |sums| {
+                let mut near = Vec::new();
+                for print in sums.iter().flat_map(|sums| changes.prints(sums)) {
+                    index.near(print, &mut near);
+                }
+                near.sort_unstable();
+                near.dedup();
+                near
+            })
+        };
+        let mut add = |batch: &[u32], near: Near| {
+            for (row, near) in batch.iter().zip(near) {
+                near.iter()
+                    .for_each(|other| add(*row, rows[*other as usize]));
+            }
+        };
+        let cards = (self.sources.cards)(rows.len());
+        let gpu = cards.gpus.first();
+        let mut card = gpu.and_then(|gpu| OnCard::new(gpu, &index));
+        // What the card works on, while the next photos are read.
+        let mut before: Option<(&[u32], Vec<Small>, Pending)> = None;
         for (n, batch) in rows.chunks(BATCH).enumerate() {
             if (self.cancelled)() {
                 return None;
             }
             (self.progress)(rows.len() - n * BATCH);
-            let wanted: Vec<_> = batch
-                .iter()
-                .map(|row| (self.photos.id[*row as usize], size))
-                .collect();
-            let thumbs = self.reader.read_many(&wanted);
-            let (photos, plain) = (self.photos, self.plain);
-            let thumbs = thumbs.into_iter().map(|thumb| thumb.ok().flatten());
-            let all: Vec<_> = wanted.iter().zip(thumbs).collect();
-            let near = each(half(), &all, |((photo, _), thumb)| {
-                let image = match photos.edited.contains_key(photo) {
-                    true => plain(*photo),
-                    false => thumb.as_ref().map(unpack),
+            let photos = self.small_pictures(batch);
+            if n == 0 {
+                let works = |card: &mut OnCard| {
+                    is_better(card, &changes, &photos, &on_processor, cards.slow_too)
                 };
-                let mut near = Vec::new();
-                if let Some(image) = image.filter(|image| image.width.min(image.height) >= 8) {
-                    for print in changed_prints(&image) {
-                        index.near(print, &mut near);
-                    }
+                card = card.and_then(|mut card| works(&mut card).then_some(card));
+            }
+            let next = card.as_mut().and_then(|card| card.begin(&changes, &photos));
+            if let Some((batch, photos, pending)) = before.take() {
+                let found = card
+                    .as_ref()
+                    .map_or(Err(NotFound::Failed), |c| c.wait(pending));
+                if found == Err(NotFound::Failed) {
+                    warn!("the processor goes on looking for altered copies");
+                    card = None;
                 }
-                near.sort_unstable();
-                near.dedup();
-                near
-            });
-            for (row, near) in batch.iter().zip(near) {
-                near.iter()
-                    .for_each(|other| add(*row, rows[*other as usize]));
+                add(batch, found.unwrap_or_else(|_| on_processor(&photos)));
+            }
+            match next {
+                Some(pending) => before = Some((batch, photos, pending)),
+                None => add(batch, on_processor(&photos)),
             }
         }
+        if let Some((batch, photos, pending)) = before {
+            let found = card.map_or(Err(NotFound::Failed), |card| card.wait(pending));
+            add(batch, found.unwrap_or_else(|_| on_processor(&photos)));
+        }
         Some(())
+    }
+
+    /// What is needed of the thumbnails of 64 pixels to look for changed copies.
+    fn small_pictures(&self, rows: &[u32]) -> Vec<Small> {
+        let size = ThumbSize::new(64).expect("a valid size");
+        let id = |row: &u32| (self.photos.id[*row as usize], size);
+        let wanted: Vec<_> = rows.iter().map(id).collect();
+        let thumbs = self.sources.reader.read_many(&wanted).into_iter();
+        let thumbs = thumbs.map(|thumb| thumb.ok().flatten());
+        let all: Vec<_> = wanted.iter().zip(thumbs).collect();
+        let (edited, plain) = (&self.photos.edited, self.sources.plain);
+        each(half(), &all, |((photo, _), thumb)| {
+            let image = match edited.contains_key(photo) {
+                true => plain(*photo),
+                false => thumb.as_ref().map(unpack),
+            };
+            let image = image.filter(|image| image.width.min(image.height) >= 8)?;
+            Some(Sums::new(&image))
+        })
     }
 
     /// Looks at the pictures of each pair.
@@ -243,7 +294,7 @@ impl Search<'_> {
                 return None;
             }
             (self.progress)(pairs.len() - n * (BATCH / 4));
-            let pictures = pictures(photos, self.reader, self.plain, batch);
+            let pictures = pictures(photos, self.sources.reader, self.sources.plain, batch);
             let seen = each(half(), &pictures, |pair| match pair {
                 [Some(first), Some(second)] => Some(compare(first, second)),
                 _ => None,
@@ -264,7 +315,7 @@ impl Search<'_> {
                 if confidence(&seen, best) < LEAST_CONFIDENCE {
                     continue;
                 }
-                let name = |row: usize| (self.name)(photos.id[row]);
+                let name = |row: usize| (self.sources.name)(photos.id[row]);
                 let names = (name(x), name(y));
                 if let (Some(a), Some(b)) = names {
                     evidence.same_name = same_name(&a, &b);
@@ -277,6 +328,52 @@ impl Search<'_> {
         }
         Some(found)
     }
+}
+
+/// What is needed of the thumbnail of a photo, if there is one.
+type Small = Option<Sums>;
+/// For each photo the places of others that may be altered copies.
+type Near = Vec<Vec<u32>>;
+
+/// Whether a card finds the same as the processor, and sooner.
+fn is_better(
+    card: &mut OnCard,
+    changes: &Changes,
+    photos: &[Small],
+    on_processor: &dyn Fn(&[Small]) -> Near,
+    slow_too: bool,
+) -> bool {
+    let begun = Instant::now();
+    let right = on_processor(photos);
+    let usual = begun.elapsed();
+    // The first time, the driver has to get ready.
+    for warm in [false, true] {
+        let begun = Instant::now();
+        let pending = card.begin(changes, photos);
+        let found = pending.map_or(Err(NotFound::Failed), |pending| card.wait(pending));
+        let Ok(found) = found else {
+            warn!("the graphics card cannot look for altered copies");
+            return false;
+        };
+        let took = begun.elapsed();
+        let missing = |from: &[u32], all: &[u32]| {
+            let other = |one: &&u32| all.binary_search(one).is_err();
+            from.iter().filter(other).count()
+        };
+        let both = right.iter().zip(&found);
+        let others: usize = both.map(|(a, b)| missing(a, b) + missing(b, a)).sum();
+        let all: usize = right.iter().map(Vec::len).sum();
+        // It rounds in its own way.
+        if others * 20 > all + 20 {
+            warn!("the graphics card finds {others} other altered copies, of {all}");
+            return false;
+        }
+        if warm {
+            info!("altered copies: {usual:?} on the processor, {took:?} on the graphics card");
+            return took < usual || slow_too;
+        }
+    }
+    false
 }
 
 /// The pictures of 256 pixels of pairs of photos, without what the user changed.

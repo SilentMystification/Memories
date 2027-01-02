@@ -16,8 +16,8 @@ use memories_catalog::{
     NO_LOCATION,
 };
 use memories_cluster::{
-    grid, layout, layout_with, Calendar, Criterion, Field, Layout, Period, Photos, Places, Shape,
-    Slot, GRID_PHOTO, MAX_LEVELS, NO_KEY,
+    grid, layout_with, Calendar, Criterion, Field, Layout, Period, Photos, Places, Shape, Slot,
+    GRID_PHOTO, MAX_LEVELS, NO_KEY,
 };
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_profile::scope;
@@ -940,8 +940,13 @@ pub(crate) fn build(
             partly: some,
         } = search::find_once(facts, files, &search, &once, versions);
         (hints, partly) = (names, some);
-        let rows = |row: &u32| versions.get(row).cloned().unwrap_or(vec![*row]);
-        once.retain(|row| rows(row).iter().any(|&row| found[row as usize]));
+        // A picture is found with any of its files.
+        let mut found = found;
+        for (row, all) in versions.iter() {
+            let any = all.iter().any(|&one| found[one as usize]);
+            found[*row as usize] = any;
+        }
+        once.retain(|row| found[*row as usize]);
     }
     let series = Series::of(&copies, once, &marks, (bursts, all), last.as_deref());
     let (once, others) = (&series.once, &series.others);
@@ -998,14 +1003,9 @@ pub(crate) fn build(
                     if let Some(shape) = own {
                         break 'made Arc::new(grid(input, once, &criteria, share, shape));
                     }
-                    // The user waits for it.
-                    let crew = memories_scheduler::Crew::take(2);
-                    let run: memories_cluster::Run = &|count, run| match &crew {
-                        Some(crew) => crew.split(count, run),
-                        None => (0..count).for_each(run),
-                    };
-                    let all = layout_with(input, once, &criteria, slots, places, share, run);
-                    Arc::new(all)
+                    Arc::new(on_all_processors(|run| {
+                        layout_with(input, once, &criteria, slots, places, share, run)
+                    }))
                 }
             }
         }
@@ -1379,9 +1379,20 @@ fn passing(
     if let Some(shape) = shape {
         return grid(photos, shown, criteria, spacing, shape);
     }
-    let mut layout = layout(photos, shown, criteria, &[], &Places::new(), spacing);
+    let mut layout = on_all_processors(|run| {
+        layout_with(photos, shown, criteria, &[], &Places::new(), spacing, run)
+    });
     layout.new_slots.clear();
     layout
+}
+
+/// The user waits for it. On this thread only if something else has the processors.
+fn on_all_processors<T>(work: impl FnOnce(memories_cluster::Run) -> T) -> T {
+    let crew = memories_scheduler::Crew::take(2);
+    work(&|count, run| match &crew {
+        Some(crew) => crew.split(count, run),
+        None => (0..count).for_each(run),
+    })
 }
 
 /// Leaves one photo of each picture that has several files, and gives all rows

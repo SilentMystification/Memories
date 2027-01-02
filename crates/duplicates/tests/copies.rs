@@ -3,8 +3,8 @@
 use jpeg_encoder::{ColorType, Encoder};
 use memories_codec::{bc1, image, image::Image};
 use memories_duplicates::{
-    candidates, changed_prints, compare, confidence, near, nearly_same_shape, same_parts,
-    same_picture, Evidence, Fingerprint, Index, Small,
+    candidates, compare, confidence, near, nearly_same_shape, same_parts, same_picture, Changes,
+    Evidence, Fingerprint, Index, OnCard, Small, Sums,
 };
 use memories_testkit::Rng;
 use std::collections::BTreeMap;
@@ -280,12 +280,75 @@ fn is_found(a: &Image, b: &Image) -> bool {
         let index = Index::new(&prints);
         let mut found = Vec::new();
         index.near(Fingerprint::new(&thumb(from, 32)), &mut found);
-        changed_prints(&thumb(from, 64))
+        Changes::default()
+            .prints(&Sums::new(&thumb(from, 64)))
             .iter()
             .for_each(|print| index.near(*print, &mut found));
         !found.is_empty()
     };
     near(a, b) || near(b, a)
+}
+
+#[test]
+fn the_graphics_card_finds_the_same() {
+    let Some(gpu) = memories_gpu::Gpu::for_test() else {
+        return;
+    };
+    let scenes = (0..40).map(|seed| match seed % 3 {
+        0 => scene(seed, 600, 400),
+        1 => scene(seed, 450, 600),
+        _ => scene(seed, 640, 360),
+    });
+    // Each is in the library as it is and mirrored, among others that are nothing like it.
+    let scenes: Vec<Image> = scenes.collect();
+    let mut rng = Rng(3);
+    let mut prints: Vec<Fingerprint> = (0..50_000)
+        .map(|_| Fingerprint((rng.next_u64() as u128) << 64 | rng.next_u64() as u128))
+        .collect();
+    for scene in &scenes {
+        let small = thumb(scene, 32);
+        prints.push(Fingerprint::new(&small));
+        prints.push(Fingerprint::new(&small.oriented(2)));
+    }
+    let index = Index::new(&prints);
+    let changes = Changes::default();
+    let mut photos: Vec<_> = scenes
+        .iter()
+        .map(|scene| Some(Sums::new(&thumb(scene, 64))))
+        .collect();
+    // One that has no thumbnail.
+    photos.insert(7, None);
+    let expected: Vec<(usize, u32)> = photos
+        .iter()
+        .enumerate()
+        .flat_map(|(at, sums)| {
+            let mut near = Vec::new();
+            for print in sums.iter().flat_map(|sums| changes.prints(sums)) {
+                index.near(print, &mut near);
+            }
+            near.sort_unstable();
+            near.dedup();
+            near.into_iter().map(move |other| (at, other))
+        })
+        .collect();
+    let mut card = OnCard::new(&gpu, &index).expect("the library is small");
+    // The second time, the card knows the sizes already.
+    for _ in 0..2 {
+        let pending = card.begin(&changes, &photos).expect("the card takes them");
+        let found = card.wait(pending).expect("the card finds them");
+        let found = found.into_iter().enumerate();
+        let found: Vec<_> = found
+            .flat_map(|(at, near)| near.into_iter().map(move |other| (at, other)))
+            .collect();
+        // It rounds in its own way, so that one at the limit can be in or out.
+        let missed = expected.iter().filter(|pair| !found.contains(pair)).count();
+        let more = found.iter().filter(|pair| !expected.contains(pair)).count();
+        assert!(expected.len() >= 40, "only {} to find", expected.len());
+        assert!(
+            missed + more <= expected.len() / 20,
+            "{missed} missed, {more} more"
+        );
+    }
 }
 
 #[test]
@@ -404,7 +467,11 @@ fn measure_looking_for_changed_copies() {
         .map(|seed| thumb(&scene(seed, 192, 128), 64))
         .collect();
     let start = std::time::Instant::now();
-    let changed: Vec<Vec<Fingerprint>> = photos.iter().map(changed_prints).collect();
+    let changes = Changes::default();
+    let changed: Vec<Vec<Fingerprint>> = photos
+        .iter()
+        .map(|image| changes.prints(&Sums::new(image)))
+        .collect();
     println!("fingerprints: {:?} for each photo", start.elapsed() / 200);
     let start = std::time::Instant::now();
     let mut found = Vec::new();

@@ -25,12 +25,15 @@
 use crate::habits::{Habit, Habits};
 use crate::reading::{self, folded};
 use crate::things::Facts;
+use crate::travel::Located;
 use memories_catalog::{fields, Condition, Fields, NO_DATE, NO_LOCATION};
 use memories_cluster::{Criterion, Level};
 pub(crate) use memories_core::date::days;
+use memories_core::FolderId;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
 pub(crate) type Files<'a> = &'a dyn Fn() -> memories_catalog::Paths;
@@ -1053,12 +1056,46 @@ pub(crate) struct Found {
     pub hints: Vec<Hint>,
 }
 
+/// Paths that one thread looks through at a time.
+const PATHS_AT_ONCE: usize = 1 << 14;
+
+/// Adds the photos whose number is one of these.
+fn mark<'a, K: Copy + Eq + Hash + 'a>(
+    out: &mut [bool],
+    column: impl IntoIterator<Item = &'a K>,
+    wanted: &HashSet<K>,
+) {
+    if wanted.is_empty() {
+        return;
+    }
+    // Most are the same as the one before.
+    let mut last: Option<(K, bool)> = None;
+    for (out, number) in out.iter_mut().zip(column) {
+        let is = match last {
+            Some((same, is)) if same == *number => is,
+            _ => wanted.contains(number),
+        };
+        last = Some((*number, is));
+        *out |= is;
+    }
+}
+
+/// Whether these letters are in a name somewhere. They are [`plain`] already.
+fn has_letters(name: &str, wanted: &str) -> bool {
+    if !name.is_ascii() {
+        return plain(name).contains(wanted);
+    }
+    let (name, wanted) = (name.as_bytes(), wanted.as_bytes());
+    wanted.is_empty()
+        || name
+            .windows(wanted.len())
+            .any(|part| part.eq_ignore_ascii_case(wanted))
+}
+
 struct Search<'a> {
     facts: Facts<'a>,
     files: Files<'a>,
-    /// Keys of the places of all photos, at each level.
-    places: Option<Vec<Vec<Option<i64>>>>,
-    paths: Option<Vec<String>>,
+    places: Option<Arc<Located>>,
     /// All paths as read, at most once for each search.
     read: Option<memories_catalog::Paths>,
 }
@@ -1097,6 +1134,8 @@ impl Pictures {
     ) -> HashMap<K, u32> {
         let mut out: HashMap<K, u32> = HashMap::new();
         let mut seen: HashSet<(K, u32)> = HashSet::new();
+        // Most are of the same kind as the one before, and are added up first.
+        let mut last: Option<(K, u32)> = None;
         for (kind, row) in rows {
             if self.among.get(row) == Some(&false) {
                 continue;
@@ -1109,8 +1148,18 @@ impl Pictures {
                 continue;
             };
             if !several || seen.insert((kind, best)) {
-                *out.entry(kind).or_default() += 1;
+                match &mut last {
+                    Some((same, count)) if *same == kind => *count += 1,
+                    _ => {
+                        if let Some((kind, count)) = last.replace((kind, 1)) {
+                            *out.entry(kind).or_default() += count;
+                        }
+                    }
+                }
             }
+        }
+        if let Some((kind, count)) = last {
+            *out.entry(kind).or_default() += count;
         }
         out
     }
@@ -1152,15 +1201,17 @@ fn find_with(
         facts,
         files,
         places: None,
-        paths: None,
         read: None,
     };
     let query = parse(text);
     let text = shorthand(text);
+    let step = memories_profile::scope("search: photos");
     let mut rows = search.run(&query);
     let some = partly.then(|| search.partly(&query, &rows)).flatten();
     let partly = some.is_some();
     rows = some.unwrap_or(rows);
+    drop(step);
+    let _step = memories_profile::scope("search: suggestions");
     // Not after a space or a bracket, because then the word is complete.
     let ends = |c: char| c.is_whitespace() || "-!()|,\"".contains(c);
     let typing = !text.ends_with(ends);
@@ -1412,7 +1463,6 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
         facts,
         files,
         places: None,
-        paths: None,
         read: None,
     };
     let mut out: Vec<Example> = Vec::new();
@@ -1438,10 +1488,7 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
     let part = |text: String, note: &str| (text, note.to_owned());
     // Everything that photos can be looked for by.
     let mut subjects: Vec<Part> = Vec::new();
-    let level = Level::ALL.iter().position(|level| *level == Level::City);
-    let cities = search.place_keys();
-    let cities = level.and_then(|level| cities.get(level)).cloned();
-    let cities = cities.unwrap_or_default();
+    let cities: Vec<Option<i64>> = search.located().keys(Level::City).collect();
     let mut places: Vec<i64> = shown
         .iter()
         .filter_map(|row| cities[*row as usize])
@@ -1942,12 +1989,10 @@ impl Search<'_> {
         }
     }
 
-    fn place_keys(&mut self) -> &[Vec<Option<i64>>] {
+    fn located(&mut self) -> Arc<Located> {
         let photos = &self.facts.snapshot.photos;
-        self.places.get_or_insert_with(|| {
-            let keys = |level| crate::travel::keys(photos, level);
-            Level::ALL.map(keys).into()
-        })
+        let located = || Located::of(photos);
+        self.places.get_or_insert_with(located).clone()
     }
 
     /// Photos that have nothing of this kind, which is the name of a filter or of a field.
@@ -1961,20 +2006,16 @@ impl Search<'_> {
         let texts =
             |texts: &memories_catalog::Texts| self.rows(|row| !texts.contains_key(&photos.id[row]));
         let level = match kind {
-            "town" => Some(1),
-            "city" => Some(2),
-            "state" => Some(3),
-            "country" => Some(4),
-            "continent" => Some(5),
+            "town" => Some(Level::Town),
+            "city" => Some(Level::City),
+            "state" => Some(Level::State),
+            "country" => Some(Level::Country),
+            "continent" => Some(Level::Continent),
             _ => None,
         };
         if let Some(level) = level {
-            return Some(
-                self.place_keys()[level]
-                    .iter()
-                    .map(Option::is_none)
-                    .collect(),
-            );
+            let located = self.located();
+            return Some(located.keys(level).map(|key| key.is_none()).collect());
         }
         Some(match kind {
             // The field is there with the first of them.
@@ -2068,17 +2109,13 @@ impl Search<'_> {
             let devices = snapshot.devices.iter();
             let devices = devices.filter(|device| word.fits(&device.name, nearly));
             let devices: HashSet<u32> = devices.map(|device| device.id).collect();
-            for (out, device) in out.iter_mut().zip(&photos.device) {
-                *out |= devices.contains(device);
-            }
+            mark(&mut out, &photos.device, &devices);
         }
         if any || scope == "lens" {
             let lenses = snapshot.lenses.iter();
             let lenses = lenses.filter(|lens| word.fits(&lens.name, nearly));
             let lenses: HashSet<u32> = lenses.map(|lens| lens.id).collect();
-            for (out, lens) in out.iter_mut().zip(&photos.lens) {
-                *out |= lenses.contains(lens);
-            }
+            mark(&mut out, &photos.lens, &lenses);
         }
         for (texts, names) in [
             (&photos.notes, ["note", "notes"]),
@@ -2105,9 +2142,7 @@ impl Search<'_> {
             let folders = snapshot.folders.iter();
             let folders = folders.filter(|f| word.fits(&f.path.to_string_lossy(), nearly));
             let folders: HashSet<_> = folders.map(|folder| folder.id).collect();
-            for (out, folder) in out.iter_mut().zip(&photos.folder) {
-                *out |= folders.contains(folder);
-            }
+            mark(&mut out, &photos.folder, &folders);
         }
         if any && !nearly && (word.taken.is_some() || word.month.is_some()) {
             for (out, &taken) in out.iter_mut().zip(&photos.taken) {
@@ -2129,15 +2164,19 @@ impl Search<'_> {
             "continent" => 5..6,
             _ => 0..0,
         };
-        // There are far fewer places than photos.
-        let mut known: HashMap<i64, bool> = HashMap::new();
-        for level in levels {
-            for (key, out) in self.place_keys()[level].iter().zip(&mut out) {
-                let Some(key) = key.filter(|_| !*out) else {
-                    continue;
-                };
+        if !levels.is_empty() {
+            let located = self.located();
+            let mut known: HashMap<i64, bool> = HashMap::new();
+            let mut fits = |key: i64| {
                 let name = || memories_places::name(key).is_some_and(|n| word.fits(n, nearly));
-                *out = *known.entry(key).or_insert_with(name);
+                *known.entry(key).or_insert_with(name)
+            };
+            let places = located.places.iter();
+            let places = places.map(|keys| keys[levels.clone()].iter().flatten().any(|k| fits(*k)));
+            let places: Vec<bool> = places.collect();
+            if places.contains(&true) {
+                let rows = out.iter_mut().zip(&located.rows);
+                rows.for_each(|(out, place)| *out |= places[*place as usize]);
             }
         }
         // Folders inside those of the library are only in the paths.
@@ -2145,25 +2184,34 @@ impl Search<'_> {
         let numbered = any && word.text.contains(|c: char| c.is_ascii_digit() || c == '_');
         if !nearly && (paths || numbered && word.taken.is_none()) {
             let files = self.files;
-            let paths = self.paths.get_or_insert_with(|| {
-                let mut paths = vec![String::new(); photos.len()];
-                for (photo, path) in files().iter() {
-                    if let Some(row) = photos.position(*photo) {
-                        paths[row] = path.clone();
-                    }
-                }
-                paths
-            });
-            for (out, path) in out.iter_mut().zip(paths) {
-                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-                *out = *out
-                    || match scope {
-                        "folder" => word.fits(folder, false),
+            let paths = self.read.get_or_insert_with(files);
+            // Every name is looked at, and the user waits.
+            let crew = memories_scheduler::Crew::take(2);
+            let threads = crew.as_ref().map_or(1, |crew| crew.threads());
+            let parts: Vec<_> = paths.chunks(PATHS_AT_ONCE).collect();
+            let found = memories_scheduler::each(threads, &parts, |paths| {
+                // Files of the same folder are next to each other.
+                let (mut last, mut found) = (("", false), Vec::new());
+                for (photo, path) in *paths {
+                    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                    let fits = match scope {
+                        "folder" => {
+                            if last.0 != folder {
+                                last = (folder, word.fits(folder, false));
+                            }
+                            last.1
+                        }
                         "path" => word.fits(path, false),
                         // "1234" for IMG_1234.
-                        _ => plain(name).contains(&word.text),
+                        _ => has_letters(name, &word.text),
                     };
-            }
+                    if fits {
+                        found.extend(photos.position(*photo));
+                    }
+                }
+                found
+            });
+            found.into_iter().flatten().for_each(|row| out[row] = true);
         }
         out
     }
@@ -2179,12 +2227,16 @@ impl Search<'_> {
         let read = self.read.get_or_insert_with(self.files);
         // There are far fewer folders than photos.
         let mut known: HashMap<&str, bool> = HashMap::new();
+        let mut last = ("", false);
         for (photo, path) in read.iter() {
             let Some((folders, _)) = path.rsplit_once('/') else {
                 continue;
             };
             let fits = || folders.split('/').any(|name| word.fits(name, false));
-            if *known.entry(folders).or_insert_with(fits) {
+            if last.0 != folders {
+                last = (folders, *known.entry(folders).or_insert_with(fits));
+            }
+            if last.1 {
                 if let Some(row) = photos.position(*photo) {
                     out[row] = true;
                 }
@@ -2231,9 +2283,22 @@ impl Search<'_> {
         let mut kinds: Vec<Vec<Hint>> = Vec::new();
 
         let named = |ids: &mut dyn Iterator<Item = &u32>, names: Vec<(u32, &str)>, filter: &str| {
-            let counts = pictures.count(ids.enumerate().map(|(row, id)| (*id, row)));
             let found = names.into_iter().filter(|(_, name)| fits(name));
-            let found = found.filter_map(|(id, name)| {
+            let found: Vec<(u32, &str)> = found.collect();
+            if found.is_empty() {
+                return Vec::new();
+            }
+            // Few of them fit, mostly.
+            let fitting: HashSet<u32> = found.iter().map(|(id, _)| *id).collect();
+            let mut last = (u32::MAX, fitting.contains(&u32::MAX));
+            let ids = ids.copied().enumerate().filter(|(_, id)| {
+                if last.0 != *id {
+                    last = (*id, fitting.contains(id));
+                }
+                last.1
+            });
+            let counts = pictures.count(ids.map(|(row, id)| (id, row)));
+            let found = found.into_iter().filter_map(|(id, name)| {
                 let count = *counts.get(&id)?;
                 Some(Hint::new(filter, name, count))
             });
@@ -2301,11 +2366,23 @@ impl Search<'_> {
         };
         if !levels.is_empty() {
             let mut places: HashMap<&str, u32> = HashMap::new();
-            for keys in &self.place_keys()[levels] {
-                let keys = keys.iter().enumerate();
-                let keys = keys.filter_map(|(row, key)| Some(((*key)?, row)));
-                for (key, count) in pictures.count(keys) {
-                    if let Some(name) = memories_places::name(key).filter(|n| fits(n)) {
+            let located = self.located();
+            for level in levels {
+                // Only a few places fit, so that the photos of others are not counted.
+                let mut names: HashMap<i64, Option<&str>> = HashMap::new();
+                let keys = located.places.iter().map(|keys| {
+                    let name = |key| memories_places::name(key).filter(|name| fits(name));
+                    keys[level]
+                        .filter(|key| names.entry(*key).or_insert_with(|| name(*key)).is_some())
+                });
+                let keys: Vec<Option<i64>> = keys.collect();
+                if keys.iter().all(Option::is_none) {
+                    continue;
+                }
+                let rows = located.rows.iter().enumerate();
+                let rows = rows.filter_map(|(row, place)| Some((keys[*place as usize]?, row)));
+                for (key, count) in pictures.count(rows) {
+                    if let Some(name) = names.get(&key).copied().flatten() {
                         // The same city has photos at several levels.
                         let known = places.entry(name).or_default();
                         *known = count.max(*known);
@@ -2324,25 +2401,36 @@ impl Search<'_> {
             let roots: HashMap<_, String> = roots.collect();
             let read = self.read.get_or_insert_with(self.files);
             let mut inside_of: Vec<(&str, usize)> = Vec::new();
+            let mut known: HashMap<&str, bool> = HashMap::new();
+            // The names that fit of the last folder. Its files are next to each other.
+            let mut last: (Option<(FolderId, &str)>, Vec<&str>) = (None, Vec::new());
+            // Mostly in the order of the photos.
+            let mut next = 0;
             for (photo, path) in read.iter() {
-                let Some(row) = photos.position(*photo) else {
-                    continue;
+                let row = match photos.id.get(next) == Some(photo) {
+                    true => next,
+                    false => match photos.position(*photo) {
+                        Some(row) => row,
+                        None => continue,
+                    },
                 };
+                next = row + 1;
                 let inside = path.rsplit_once('/').map_or("", |(folders, _)| folders);
-                let root = roots.get(&photos.folder[row]).map(String::as_str);
-                let mut last: Vec<&str> = Vec::new();
-                for name in root.into_iter().chain(inside.split('/')) {
-                    // A photo counts once for each name.
-                    if !name.is_empty() && !last.contains(&name) {
-                        last.push(name);
-                        inside_of.push((name, row));
+                let folder = photos.folder[row];
+                if last.0 != Some((folder, inside)) {
+                    last = (Some((folder, inside)), Vec::new());
+                    let root = roots.get(&folder).map(String::as_str);
+                    for name in root.into_iter().chain(inside.split('/')) {
+                        // A photo counts once for each name.
+                        let fits = *known.entry(name).or_insert_with(|| fits(name));
+                        if fits && !name.is_empty() && !last.1.contains(&name) {
+                            last.1.push(name);
+                        }
                     }
                 }
+                inside_of.extend(last.1.iter().map(|name| (*name, row)));
             }
-            let found = pictures
-                .count(inside_of)
-                .into_iter()
-                .filter(|(name, _)| fits(name));
+            let found = pictures.count(inside_of).into_iter();
             kinds.push(found.map(|(n, c)| Hint::new("folder", n, c)).collect());
         }
         if asked(&["origin"]) {
