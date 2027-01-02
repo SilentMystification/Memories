@@ -224,6 +224,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         Work::PlanRemoval(..) => vec![Tell(Command::RemovalPlanned(Vec::new(), Vec::new()))],
         Work::Remove(_) => vec![Tell(Command::RemovalDone(Some(why.into()), Vec::new()))],
         Work::Check(_) => vec![Tell(Command::Checked(false))],
+        Work::Verify(after) => vec![Tell(Command::Verified(Some(*after), false))],
         Work::Lightroom(sources, _) => {
             let all = sources.iter();
             let all = all.map(|source| (source.id, Outcome::Failed(why.into())));

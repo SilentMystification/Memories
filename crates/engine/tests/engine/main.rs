@@ -332,6 +332,7 @@ impl Ui {
                     Event::PhotoProblem(message, ..) => self.problems.push(message),
                     // See `prune.rs`.
                     Event::Review(_) | Event::Removed(_) | Event::KeptNotices(_) => {}
+                    Event::BackupAdvice(_) => {}
                 }
             }
             if condition(self) {

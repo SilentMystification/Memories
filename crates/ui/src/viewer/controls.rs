@@ -976,6 +976,10 @@ impl Viewer {
         if let Some(Offer::Stop(task)) = pressed {
             shared.engine.drop_paused(task);
         }
+        if let Some(Offer::BackupFolder) = pressed {
+            pressed = None;
+            self.actions.push(Action::PickBackupFolder);
+        }
         if let Some(Offer::GoOn(_) | Offer::Stop(_)) = pressed {
             pressed = None;
         }

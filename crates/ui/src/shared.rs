@@ -1215,6 +1215,7 @@ impl Shared {
                     self.activity.exported(format, &result, &mut self.notices);
                 }
                 Event::LowSpace(_) if self.any_space => {}
+                Event::BackupAdvice(advice) => self.notices.backup_advice(&advice),
                 Event::LowSpace(disk) => self.show_low_space(&disk),
                 Event::Spread(spread) => {
                     self.spread = Some(spread);

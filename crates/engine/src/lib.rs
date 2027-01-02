@@ -525,6 +525,17 @@ pub enum Background {
     Damage,
 }
 
+/// What is wrong with where the backups are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackupAdvice {
+    /// There is no second folder for them.
+    OnlyHere,
+    /// The second folder is on the disk of the library.
+    SameDisk,
+    /// The disk of the second folder was away for so many days.
+    Old { folder: PathBuf, days: u32 },
+}
+
 /// Something of [`Background`] that is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Quiet {
@@ -724,6 +735,8 @@ pub enum Event {
     /// A disk that matters to the library is nearly full. Comes again only after there was
     /// enough space in between.
     LowSpace(LowSpace),
+    /// One broken disk would take the library and its backups, or nearly so.
+    BackupAdvice(BackupAdvice),
     /// Answer to [`Engine::look_outside`].
     Spread(Spread),
     /// Answer to [`Engine::find_original`].
@@ -880,6 +893,12 @@ impl Engine {
     #[doc(hidden)]
     pub fn pretend_changed(&self, paths: Vec<PathBuf>) {
         self.send(Command::DiskChanged(paths));
+    }
+
+    /// For tests: reads all photos again now, to find what a disk has damaged.
+    #[doc(hidden)]
+    pub fn verify_now(&self) {
+        self.send(Command::VerifyNow);
     }
 
     /// For tests that hold back what photos are made of: [`Engine::tell_when_done`] does not

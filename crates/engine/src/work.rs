@@ -71,6 +71,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
 mod exporting;
+mod keeping;
 mod writing;
 pub(crate) use writing::Did;
 mod pictures;
@@ -230,6 +231,9 @@ pub(crate) enum Work {
     Duplicates(Snapshot, bool),
     /// Shows how two photos differ.
     Compare([PhotoId; 2]),
+    /// Reads files of photos after this one again, to find those whose contents have changed on
+    /// the disk by themselves.
+    Verify(PhotoId),
     /// Lists the files of pictures with duplicates, or of that of one photo.
     Review(Option<PhotoId>),
     /// Looks for cameras. With the ones that are known to be connected.
@@ -348,6 +352,7 @@ impl Work {
             Work::PlanRemoval(..) => "plan the removal of duplicates",
             Work::Remove(_) => "remove duplicates",
             Work::Check(_) => "check for damage",
+            Work::Verify(_) => "read photos again",
             Work::Lightroom(..) => "Lightroom",
             Work::HashRaw(_) => "hash RAW files",
             Work::Locate(_) => "read locations",
@@ -654,7 +659,7 @@ impl Context {
                 }
             }
             Work::BackUp(second, asked) => {
-                let made = self.back_up(second.as_deref());
+                let made = self.back_up(second.as_deref(), *asked);
                 if let Err(error) = &made {
                     match error.kind {
                         // That is told on its own.
@@ -1232,6 +1237,10 @@ impl Context {
                 let error = self.remove_all(steps, &reach, &cancelled).err();
                 self.done(Command::RemovalDone(error, reach.away()));
             }
+            Work::Verify(after) => {
+                let (last, changed) = self.verify(*after, &cancelled);
+                self.done(Command::Verified(last, changed));
+            }
             Work::Check(photos) => {
                 let changed = self.check(photos, &cancelled);
                 self.done(Command::Checked(changed));
@@ -1665,39 +1674,6 @@ impl Context {
         }
     }
 
-    fn back_up(&self, second: Option<&Path>) -> Result<(), Fault> {
-        let folder = self.library.join(BACKUPS);
-        let catalog = self.library.join(backup::CATALOG);
-        let made = backup::back_up(&catalog, &folder, backup::Reason::Usual)?;
-        info!("backup {}", made.display());
-        let begun = backup::begun(&catalog);
-        backup::tidy(&folder, begun);
-        let Some(second) = second else {
-            return Ok(());
-        };
-        // Under another name until it is whole.
-        let to = second.join(made.file_name().unwrap_or_default());
-        let part = to.with_extension("part");
-        let copied = std::fs::create_dir_all(second)
-            .and_then(|()| std::fs::copy(&made, &part))
-            .and_then(|_| {
-                let file = std::fs::File::options().write(true).open(&part)?;
-                file.sync_all()
-            })
-            // A stick can give back something else than what it got.
-            .and_then(|()| backup::check(&part).map_err(std::io::Error::other))
-            .and_then(|()| memories_faults::whole::rename(&part, &to));
-        if let Err(error) = copied {
-            let _ = std::fs::remove_file(&part);
-            let place = second.display();
-            let text = format!("nothing could be written to {place}: {error}");
-            // Another disk than that of the library.
-            return Err(Fault::new(Kind::Other, text));
-        }
-        backup::tidy(second, begun);
-        Ok(())
-    }
-
     fn check(&self, photos: &[PhotoId], cancelled: &dyn Fn() -> bool) -> bool {
         let known = self.catalog.snapshot().photos;
         let mut found = Vec::new();
@@ -1716,7 +1692,14 @@ impl Context {
                 // Decoding all of it would take far too long.
                 let read = || read_metadata(path).ok();
                 if path.is_file() {
+                    let changed = || {
+                        let row = known.position(photo)?;
+                        // Only what was found before: this is asked for videos that are fine, too.
+                        known.condition[row].is_bad().then_some(())?;
+                        Some(u128::from_le_bytes(hash_file(path)?) != known.content[row])
+                    };
                     let condition = match guarded(read) {
+                        Some(_) if changed() == Some(true) => Condition::Damaged,
                         Some(_) => Condition::Good,
                         // Its drive has just left.
                         None if !path.is_file() => continue,
@@ -1732,6 +1715,8 @@ impl Context {
             };
             let health = guarded(|| Some(image::check(&picture(&file)?)));
             let condition = match health {
+                // It can still be another picture than it was.
+                Some(Health::Good) if self.is_changed(&known, photo, &file) => Condition::Damaged,
                 Some(Health::Good) => Condition::Good,
                 Some(Health::Damaged) => Condition::Damaged,
                 Some(Health::Unreadable) | None => Condition::Unreadable,

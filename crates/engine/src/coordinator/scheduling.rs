@@ -115,7 +115,7 @@ impl Coordinator {
     }
 
     /// Nothing is read from photos or made of them.
-    fn is_resting(&self) -> bool {
+    pub(super) fn is_resting(&self) -> bool {
         self.scanning.is_empty() && self.file_jobs == 0 && self.making.is_empty()
     }
 
@@ -370,6 +370,8 @@ impl Coordinator {
             let submitted = self.submit(Work::Check(photos), Priority::Maintenance, 0);
             self.checking = submitted.is_some();
         }
+
+        self.verify(Instant::now());
 
         // Quietly, so that every picture is shown once and at its best.
         let rested = |at: Instant| at.elapsed() >= super::soon(SEARCH_INTERVAL);

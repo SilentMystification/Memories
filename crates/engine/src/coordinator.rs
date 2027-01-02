@@ -72,6 +72,7 @@ mod scheduling;
 mod settings;
 mod sources;
 mod trouble;
+mod verifying;
 
 /// Files whose metadata is read by one job and stored in one command.
 const METADATA_BATCH: usize = 64;
@@ -365,6 +366,10 @@ pub(crate) enum Command {
     TellWhenDone(u64),
     /// For tests, see [`crate::Engine::pretend_held`].
     PretendHeld(bool),
+    /// For tests: reads all photos again now.
+    VerifyNow,
+    /// Up to this photo, or all. `true` if something is damaged.
+    Verified(Option<PhotoId>, bool),
     BackUp,
     /// Whether that was possible.
     BackedUp(bool),
@@ -797,6 +802,7 @@ struct Coordinator {
     /// Files that need a look for damage. Done when idle.
     to_check: VecDeque<PhotoId>,
     checking: bool,
+    verifying: verifying::Verifying,
     /// Photos not to be checked, and not to be looked for, a second time before
     /// the next full scan.
     checked: HashSet<PhotoId>,
@@ -1138,6 +1144,7 @@ pub(crate) fn run(
         again: HashSet::new(),
         to_check: VecDeque::new(),
         checking: false,
+        verifying: Default::default(),
         checked: HashSet::new(),
         gone: HashMap::new(),
         scanned_again: HashMap::new(),
@@ -1590,6 +1597,7 @@ impl Coordinator {
             deadlines.push(self.look_at);
         }
         deadlines.extend(self.next_backup());
+        deadlines.extend(self.next_verifying());
         if self.greeted || self.may_greet() {
             deadlines.push(self.day_at);
         }

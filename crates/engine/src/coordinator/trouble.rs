@@ -70,6 +70,7 @@ impl Coordinator {
         if !past.left_out.is_empty() {
             self.events.send(Event::LeftOut(past.left_out));
         }
+        self.plan_verifying();
         let last = self.catalog.setting(CHECKED).ok().flatten();
         let last: i64 = last.and_then(|last| last.parse().ok()).unwrap_or(0);
         if past.died || seconds_now() as i64 - last > CHECK_INTERVAL {

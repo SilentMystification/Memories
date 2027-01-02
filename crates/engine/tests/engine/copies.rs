@@ -625,3 +625,51 @@ fn shots_of_the_same_second_are_no_copies() {
     copies.sort();
     assert_eq!(copies, [1, 2], "the small one belongs to one of the two");
 }
+
+/// A disk loses a part of a file without telling. Size and date stay, and it can be opened.
+#[test]
+fn a_photo_that_changed_by_itself_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    let paths = [0, 1, 2].map(|i| photos.join(format!("{i}.jpg")));
+    for (path, i) in paths.iter().zip(0..) {
+        write_photo(path, i, 1);
+    }
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos);
+    ui.until_imported(3);
+    ui.settle();
+    ui.engine.verify_now();
+    ui.settle();
+    assert!(ui.damaged.is_empty());
+
+    // Swapped with one of the same size, as far as anybody can see from outside.
+    let old = fs::read(&paths[1]).unwrap();
+    let time = fs::metadata(&paths[1]).unwrap().modified().unwrap();
+    let put = |bytes: &[u8]| {
+        fs::write(&paths[1], bytes).unwrap();
+        let file = fs::File::options().write(true).open(&paths[1]).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    let mut new = old.clone();
+    // Within the picture, far from its end.
+    let at = new.len() - 400;
+    new[at] ^= 1;
+    put(&new);
+    ui.engine.verify_now();
+    ui.until("the damage", |ui| ui.damaged == [1]);
+    let bad = |ui: &Ui| {
+        let all = ui.scene.snapshot.photos.condition.iter();
+        all.filter(|condition| condition.is_bad()).count()
+    };
+    ui.settle();
+    assert_eq!(bad(&ui), 1, "a second look does not take it for good");
+    drop(ui);
+
+    // The user puts the good one back.
+    put(&old);
+    let mut ui = Ui::start(&data);
+    ui.until("no damage", |ui| {
+        ui.scene.snapshot.photos.len() == 3 && bad(ui) == 0
+    });
+}

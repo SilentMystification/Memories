@@ -13,8 +13,8 @@ use crate::widgets::{Id, Interaction, Widgets, TARGET};
 use crate::workers::Workers;
 use crate::Rect;
 use memories_engine::{
-    AboutPhotos, Background, Bring, Brought, Camera, Columns, ExportFormat, Exported, Folder,
-    FolderId, LongTask, LowSpace, Pause, PhotoId, Progress, Quiet, Removed, Snapshot,
+    AboutPhotos, Background, BackupAdvice, Bring, Brought, Camera, Columns, ExportFormat, Exported,
+    Folder, FolderId, LongTask, LowSpace, Pause, PhotoId, Progress, Quiet, Removed, Snapshot,
 };
 use std::collections::{HashMap, HashSet};
 use std::mem::{discriminant, Discriminant};
@@ -200,6 +200,7 @@ const FOLDERS: &str = "folders";
 const ON_THIS_DAY: &str = "onthisday";
 const LOW_SPACE: &str = "lowspace";
 const LATER: &str = "latertrip";
+const BACKUPS: &str = "backupadvice";
 
 /// There is one card per topic, whose text changes. Those of one kind can be stacked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -211,6 +212,8 @@ enum Topic {
     /// Making JPEG files to copy.
     Convert,
     Backup,
+    /// Where backups are is not safe.
+    BackupAdvice,
     Duplicates,
     Lenses,
     /// Folders whose drive is back.
@@ -276,6 +279,8 @@ pub enum Offer {
     GoOn(u32),
     /// The rest of this task is not wanted any more.
     Stop(u32),
+    /// Another folder for backups.
+    BackupFolder,
 }
 
 impl Offer {
@@ -297,6 +302,7 @@ impl Offer {
             Self::AddToTrip(_) => ("Add", 72.0),
             Self::GoOn(_) => ("Continue", 92.0),
             Self::Stop(_) => ("Stop", 72.0),
+            Self::BackupFolder => ("Choose…", 92.0),
             _ => ("Show", 72.0),
         }
     }
@@ -312,6 +318,7 @@ impl Offer {
                 | Self::AddToTrip(_)
                 | Self::GoOn(_)
                 | Self::Stop(_)
+                | Self::BackupFolder
         )
     }
 }
@@ -1085,6 +1092,44 @@ impl Notices {
             note,
             &[LOW_SPACE.into()],
         );
+    }
+
+    /// One broken disk could take everything that the user has said about photos.
+    pub fn backup_advice(&mut self, advice: &BackupAdvice) {
+        if self.is_silenced(BACKUPS) {
+            return;
+        }
+        let (title, note, offer) = match advice {
+            BackupAdvice::OnlyHere => (
+                "Your backups are on one disk",
+                "If this disk fails, you lose your library and all its backups. Choose a second \
+                 folder on another disk"
+                    .into(),
+                Some(Offer::BackupFolder),
+            ),
+            BackupAdvice::SameDisk => (
+                "Both backups are on one disk",
+                "The second folder for backups is on the disk of your library. If this disk \
+                 fails, you lose both. Choose a folder on another disk"
+                    .into(),
+                Some(Offer::BackupFolder),
+            ),
+            BackupAdvice::Old { folder, days } => (
+                "The second backup is old",
+                format!(
+                    "The last backup in {} is {days} days old. Connect its disk, and Memories \
+                     makes the next one there",
+                    folder.display()
+                ),
+                None,
+            ),
+        };
+        let names = [BACKUPS.into()];
+        self.show(Topic::BackupAdvice, Kind::Warning, title, note, &names);
+        let mut cards = self.cards.iter_mut();
+        if let Some(card) = cards.find(|c| c.topic == Topic::BackupAdvice && !c.closing) {
+            card.more = offer;
+        }
     }
 
     /// The disk of the library is full, or has space again.
@@ -2060,7 +2105,14 @@ fn write_card(card: &Card) -> Option<String> {
     // Its button to install or restart only works in the run that told it.
     if matches!(
         card.more,
-        Some(Offer::Install | Offer::Restart | Offer::Page | Offer::GoOn(_) | Offer::Stop(_))
+        Some(
+            Offer::Install
+                | Offer::Restart
+                | Offer::Page
+                | Offer::GoOn(_)
+                | Offer::Stop(_)
+                | Offer::BackupFolder
+        )
     ) {
         return None;
     }
