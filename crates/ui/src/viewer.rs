@@ -307,7 +307,8 @@ const BADGES_ON: [f32; 2] = [8.5, 12.0];
 const FITTING: f32 = 14.0;
 
 /// Seconds without a letter after which the text in the search is searched for, if its last
-/// word may go on. Longer than most people need between two letters.
+/// word may go on. The average between two letters is about 0.24 (52 words per
+/// minute), and this is a little more.
 pub const TYPING_REST: f64 = 0.3;
 
 /// When a window has to be drawn again.
