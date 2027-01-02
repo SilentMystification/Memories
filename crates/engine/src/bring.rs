@@ -188,14 +188,14 @@ impl Shot {
 
     /// What took it, as a part of a name.
     fn camera(&self) -> Option<String> {
-        let read = |file| memories_ingest::read_metadata(file).ok()?.device;
+        let read = |file| crate::work::metadata_of(file).ok()?.device;
         Some(folder_name(&self.photo_files().find_map(read)?))
     }
 
     fn folders(&self, folders: ImportFolders) -> PathBuf {
         let (mut taken, mut camera) = (None, None);
         for file in self.photo_files() {
-            if let Ok(found) = memories_ingest::read_metadata(file) {
+            if let Ok(found) = crate::work::metadata_of(file) {
                 taken = taken.or(found.taken);
                 camera = camera.or(found.device);
             }

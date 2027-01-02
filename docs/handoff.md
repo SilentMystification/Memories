@@ -3,14 +3,14 @@
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
 ## Weak points, 2027-01-02
-The user wanted to "minimize the chances of something actually going" wrong, systemwide. Ten weak points were found by reading the code. Nine are built, on the branch `next`. How they work is in `architecture.md`; search there for the words in bold.
+The user wanted to "minimize the chances of something actually going" wrong, systemwide. Ten weak points were found by reading the code. All are built, on the branch `next`. How they work is in `architecture.md`; search there for the words in bold.
 
 1. All backups could be on the disk of the library: a notice recommends another disk, and tells if the copy there is old (**"A backup on the same disk is not enough"**).
 2. The copy in the second folder is synced and read back before it gets its name.
 3. Silent damage to photos is found (**"Damage that comes by itself is found"**).
 4. and 5. What the user said, and all small files, are on the disk before they count as saved (**"What is saved is on the disk"**).
 6. and 7. A version that does not start goes back, and a card whose driver crashes is left out (**"The program always starts"**).
-8. **Not built:** decoders in a process of their own. The reason to do it was that item 9 or real use shows crashes. Item 9 found panics in the decoders of others, which are contained now, but nothing that ends the program.
+8. A file that makes a decoder crash does not end the program (**"A file never ends the program"**). Not with a process of its own, but with one handler for the whole program, which the user proposed; it works on phones, too. **Not seen on macOS, Linux, Android and iOS** apart from the tests that GitHub runs.
 9. Files that were changed at random are given to all readers (`testkit/src/damage.rs`, `search.rs` in the tests of `codec` and `video`).
 10. A real process is ended at random moments of imports, moves, dates, changes and backups (`engine/tests/engine/killed.rs`). 300 such ends, 160 of them with unfinished large tasks, lost nothing.
 

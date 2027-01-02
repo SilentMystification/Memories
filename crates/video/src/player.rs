@@ -2,11 +2,12 @@
 //! the time. Whoever shows it only takes the latest picture, and never waits.
 
 use crate::{OnCard, Picture};
+use memories_faults::Kind;
 use std::any::Any;
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// How it goes. Times are in milliseconds.
@@ -64,7 +65,7 @@ struct Common {
     /// Nobody wants it any more.
     closed: AtomicBool,
     /// Dropped last, when the thread has ended as well.
-    kept: OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+    kept: Mutex<Kept>,
     /// Called for each new picture and state.
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -91,7 +92,7 @@ impl Player {
             state: Mutex::default(),
             picture: Mutex::default(),
             carry: OnceLock::new(),
-            kept: OnceLock::new(),
+            kept: Mutex::default(),
             closed: AtomicBool::new(false),
             wake: Box::new(wake),
         });
@@ -102,8 +103,20 @@ impl Player {
         };
         let thread = std::thread::Builder::new().name("video".into());
         let started = thread.spawn(move || {
-            let result = memories_faults::catch("a video", || run(&mut stage));
-            if let Err(error) = result.unwrap_or_else(|_| Err("it is damaged".into())) {
+            let result = memories_scheduler::isolate("a video", || {
+                let _others = memories_faults::fall::others();
+                run(&mut stage)
+            });
+            let crashed = result.as_ref().is_err_and(|own| own.kind == Kind::Crash);
+            if crashed {
+                // What is kept learns of it here, because it is dropped on this thread.
+                stage.common.kept().give_up();
+            }
+            let text = match crashed {
+                true => "it makes the decoder crash",
+                false => "it is damaged",
+            };
+            if let Err(error) = result.unwrap_or_else(|_| Err(text.into())) {
                 stage.tell(|state| {
                     state.error = Some(error);
                     state.playing = false;
@@ -116,7 +129,12 @@ impl Player {
 
     /// Keeps this for as long as the player is there.
     pub fn keep(&self, what: Box<dyn std::any::Any + Send + Sync>) {
-        let _ = self.common.kept.set(what);
+        let mut kept = self.common.kept();
+        if kept.crashed {
+            memories_faults::fall::note();
+            return;
+        }
+        kept.what = Some(what);
     }
 
     /// From now on, for all pictures that come as pixels. Only the first call counts.
@@ -144,6 +162,26 @@ impl Drop for Player {
     fn drop(&mut self) {
         // Not waited for: it can take a moment until a decoder ends.
         self.common.closed.store(true, Relaxed);
+    }
+}
+
+/// What is dropped together with a player, or as soon as its decoder has crashed.
+#[derive(Default)]
+struct Kept {
+    what: Option<Box<dyn Any + Send + Sync>>,
+    crashed: bool,
+}
+
+impl Kept {
+    fn give_up(&mut self) {
+        self.crashed = true;
+        drop(self.what.take());
+    }
+}
+
+impl Common {
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

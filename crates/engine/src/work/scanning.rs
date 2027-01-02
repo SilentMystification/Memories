@@ -337,7 +337,7 @@ impl Context {
                 let _scope = scope("metadata: read a file");
                 let whole = root.join(&file.path);
                 let inside = self.journal.enter("details", &whole);
-                let read = || match read_metadata(inside.as_ref().map(|_| &whole)?) {
+                let read = || match metadata_of(inside.as_ref().map(|_| &whole)?) {
                     Ok(metadata) => Some(metadata),
                     Err(error) => {
                         // Not only that its contents are of no use.
@@ -500,7 +500,7 @@ impl Context {
                     // One that cannot be read now is tried again after the next scan.
                     let read = || {
                         let _inside = self.journal.enter("details", &photo.path)?;
-                        memories_ingest::read_metadata(&photo.path).ok()
+                        metadata_of(&photo.path).ok()
                     };
                     let Some(metadata) = guarded(read) else {
                         continue;

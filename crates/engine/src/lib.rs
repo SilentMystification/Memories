@@ -831,6 +831,9 @@ pub enum Event {
     /// These files are not opened any more, because the program ended twice while it did.
     /// [`Engine::rescan`] tries them again.
     LeftOut(Vec<PathBuf>),
+    /// A decoder has crashed with this file, which is not opened any more until
+    /// [`Engine::rescan`]. Nothing else has ended.
+    DecoderCrashed(PathBuf),
 }
 
 impl Event {
@@ -893,6 +896,12 @@ impl Engine {
     #[doc(hidden)]
     pub fn pretend_changed(&self, paths: Vec<PathBuf>) {
         self.send(Command::DiskChanged(paths));
+    }
+
+    /// For tests: photos whose files end like this make the decoder crash.
+    #[doc(hidden)]
+    pub fn pretend_crashes(end: &'static [u8]) {
+        let _ = work::CRASHES.set(end);
     }
 
     /// For tests: reads all photos again now, to find what a disk has damaged.
@@ -1092,6 +1101,7 @@ impl Engine {
                 let events = work::Events { sender, waker };
                 let told = events.clone();
                 let run = || coordinator::run(data_dir, gpus, own, inbox, events, shared, outside);
+                memories_faults::fall::needed();
                 if memories_faults::catch("the library", run).is_err() {
                     told.send(Event::Stopped);
                 }

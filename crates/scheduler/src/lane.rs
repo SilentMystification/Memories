@@ -1,4 +1,4 @@
-use crate::urgency::Urgency;
+use crate::urgency;
 use crate::watch::{Fallback, Trouble, Watched};
 use memories_core::Priority;
 use std::cmp::Reverse;
@@ -476,9 +476,9 @@ fn run_worker<T>(
     handler: &dyn Fn(Vec<Job<T>>),
     shared: &Shared,
 ) {
-    let mut urgency = Urgency::default();
+    memories_faults::fall::needed();
     for (batch, watched) in work {
-        urgency.set(!watched.background);
+        urgency::become_like(!watched.background);
         watched.begin();
         // One bad photo must not take a worker down with it.
         if memories_faults::catch("a job", || handler(batch)).is_err() {

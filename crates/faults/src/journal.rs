@@ -31,6 +31,8 @@ const SLOT: usize = 2048;
 const HEAD: usize = 16;
 /// An end before this counts as one at the start.
 const SETTLED: Duration = Duration::from_secs(120);
+/// Stands for everything that can be done with a file.
+const ANY: &str = "*";
 /// So many ends for one file, and it is left out.
 const LEFT_OUT: u32 = 2;
 /// Others do not wait for a suspect for longer.
@@ -82,7 +84,11 @@ pub struct Journal {
     let_go: Condvar,
     /// Ends the thread that notes that the start is over.
     settle: Mutex<Option<Sender<()>>>,
+    tell: Mutex<Option<Tell>>,
 }
+
+/// Is told of a file that is left out from now on.
+type Tell = Box<dyn Fn(PathBuf) + Send>;
 
 impl std::fmt::Debug for Journal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -96,6 +102,8 @@ pub struct Inside {
     journal: Arc<Journal>,
     slot: Option<usize>,
     suspect: Option<Key>,
+    /// If it was noted.
+    key: Option<Key>,
 }
 
 fn seen(path: &str) -> (u64, u64) {
@@ -190,6 +198,7 @@ impl Journal {
             state: Mutex::new(state),
             let_go: Condvar::new(),
             settle: Mutex::default(),
+            tell: Mutex::default(),
         };
         {
             let mut state = journal.lock();
@@ -208,6 +217,11 @@ impl Journal {
         (journal, past)
     }
 
+    /// Who is told of files that are left out because a decoder crashed.
+    pub fn tell(&self, tell: impl Fn(PathBuf) + Send + 'static) {
+        *self.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(tell));
+    }
+
     /// For libraries without a folder.
     pub fn none() -> Arc<Self> {
         Arc::new(Self {
@@ -216,6 +230,7 @@ impl Journal {
             state: Mutex::default(),
             let_go: Condvar::new(),
             settle: Mutex::default(),
+            tell: Mutex::default(),
         })
     }
 
@@ -284,15 +299,22 @@ impl Journal {
             journal: self.clone(),
             slot: None,
             suspect: None,
+            key: None,
         };
+        // What crashed before was another one.
+        crate::fall::take_note();
         let mut state = self.lock();
-        // The usual way needs no memory.
         let Some(path) = path.to_str().filter(|_| state.file.is_some()) else {
             return Some(inside);
         };
         if !state.suspects.is_empty() {
-            let key = (step.to_owned(), path.to_owned());
-            if let Some(suspect) = state.suspects.get(&key) {
+            // One that has crashed is left out for every purpose.
+            let keys = [ANY, step].map(|step| (step.to_owned(), path.to_owned()));
+            let key = keys
+                .into_iter()
+                .find(|key| state.suspects.contains_key(key));
+            let known = key.and_then(|key| Some((state.suspects.get(&key)?, key)));
+            if let Some((suspect, key)) = known {
                 if suspect.was != seen(path) {
                     state.suspects.remove(&key);
                     self.keep(&state);
@@ -305,6 +327,7 @@ impl Journal {
             }
         }
         inside.slot = note(&mut state, step, path);
+        inside.key = Some((step.to_owned(), path.to_owned()));
         Some(inside)
     }
 
@@ -388,9 +411,24 @@ impl Drop for Inside {
             }
             state.taken[slot] = false;
         }
+        // A crash that was contained says more than an end of the program, and once is enough.
+        let crashed = self.key.take().filter(|_| crate::fall::take_note());
+        let innocent = crashed.is_none();
+        if let Some(key) = crashed {
+            let was = seen(&key.1);
+            let path = PathBuf::from(&key.1);
+            let ends = LEFT_OUT;
+            let key = (ANY.to_owned(), key.1);
+            state.suspects.insert(key, Suspect { ends, was });
+            self.journal.keep(&state);
+            let tell = self.journal.tell.lock();
+            if let Some(tell) = &*tell.unwrap_or_else(PoisonError::into_inner) {
+                tell(path);
+            }
+        }
         let Some(key) = &self.suspect else { return };
         // The program is still there, so this one is innocent.
-        if state.file.is_some() && state.suspects.remove(key).is_some() {
+        if innocent && state.file.is_some() && state.suspects.remove(key).is_some() {
             self.journal.keep(&state);
         }
         if let Some((_, times)) = state.alone.as_mut().filter(|(other, _)| other == key) {

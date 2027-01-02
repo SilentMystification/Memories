@@ -40,7 +40,7 @@ pub fn still(file: Vec<u8>, stop: &dyn Fn() -> bool) -> Result<Planes, Failure> 
         Ok((_, made)) => made.map_err(Failure::Cannot),
         Err((_, GaveUp::Stopped)) => Err(Failure::NotNow("it is not wanted any more")),
         Err((_, why)) => {
-            if why == GaveUp::Stuck {
+            if matches!(why, GaveUp::Stuck | GaveUp::Crashed) {
                 forget();
             }
             Err(Failure::NotNow("the graphics card does not answer"))
@@ -81,12 +81,16 @@ fn decode(file: &[u8]) -> Result<Planes, String> {
     std::thread::scope(|scope| {
         let other = cards.get(1).map(|card| {
             let (run, rows) = (&run, above..heif.rows);
+            let helper = memories_faults::fall::helper();
             scope.spawn(move || {
-                start()?;
-                run(card, rows, second, second_both)
+                helper.run(|| {
+                    start()?;
+                    run(card, rows, second, second_both)
+                })
             })
         });
         run(&cards[0], 0..above, first, first_both)?;
+        let _waiting = memories_faults::fall::waiting();
         match other.map(|other| other.join()) {
             Some(Err(_)) => Err("one half of it".into()),
             Some(Ok(result)) => result,

@@ -241,6 +241,7 @@ enum Topic {
     Careful,
     /// Files that are not opened any more.
     LeftOut,
+    Crashed,
     /// What the user has just changed.
     Change,
     /// A new version of the program.
@@ -555,6 +556,8 @@ pub struct Notices {
     outbox: Vec<SystemNotice>,
     /// Kinds of which the user wants to see each card.
     spread: HashSet<Discriminant<Topic>>,
+    /// Files with which a decoder crashed since the start.
+    crashed: Vec<PathBuf>,
     /// Cards that were made or changed since [`Notices::begin_news`].
     fresh: Vec<Id>,
     /// How far the button that closes all is there, and whether it should be.
@@ -634,6 +637,7 @@ const QUIETLY: u64 = 100;
 impl Default for Notices {
     fn default() -> Self {
         Self {
+            crashed: Vec::new(),
             cards: Vec::new(),
             to_copy: None,
             last_id: FIRST,
@@ -1212,6 +1216,22 @@ impl Notices {
 
     /// The program ended twice while it read these.
     pub fn left_out(&mut self, files: &[PathBuf]) {
+        let why = "Memories stopped two times while it read";
+        self.say_left_out(Topic::LeftOut, files, why);
+    }
+
+    /// Nothing else has ended, so only this one is told.
+    pub fn decoder_crashed(&mut self, file: PathBuf) {
+        if !self.crashed.contains(&file) {
+            self.crashed.push(file);
+        }
+        let files = std::mem::take(&mut self.crashed);
+        let why = "Memories goes on, but a decoder crashed when it read";
+        self.say_left_out(Topic::Crashed, &files, why);
+        self.crashed = files;
+    }
+
+    fn say_left_out(&mut self, topic: Topic, files: &[PathBuf], why: &str) {
         let Some(first) = files.first() else { return };
         let name = first.file_name().unwrap_or_default().to_string_lossy();
         let what = match files.len() {
@@ -1220,11 +1240,11 @@ impl Notices {
         };
         let title = format!("{} left out", counted(files.len(), "file"));
         let note = format!(
-            "Memories stopped two times while it read {what}. It does not open {} any more. Select \
+            "{why} {what}. It does not open {} any more. Select \
              Refresh library in the settings to try again",
             if files.len() == 1 { "it" } else { "them" }
         );
-        self.show(Topic::LeftOut, Kind::Critical, &title, note, &[]);
+        self.show(topic, Kind::Critical, &title, note, &[]);
     }
 
     pub fn library_damaged(&mut self) {
@@ -2625,8 +2645,10 @@ mod tests {
         let told = open(&notices);
         assert_eq!(told.len(), 3, "{told:?}");
         assert!(told.contains(&"2 files left out".into()), "{told:?}");
+        notices.decoder_crashed("/photos/c.heic".into());
+        assert!(open(&notices).contains(&"1 file left out".into()));
         pass(&mut notices, LONG_AFTER, true);
-        assert_eq!(open(&notices).len(), 3, "they stay");
+        assert_eq!(open(&notices).len(), 4, "they stay");
         notices.no_room(None);
         notices.careful(false);
         let told = open(&notices);

@@ -1,32 +1,50 @@
 //! One piece of work on all processors, for something that the user is waiting for.
 
+use memories_faults::fall::{self, Fall};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The right to use all processors at once. Only one job at a time has it, or they would
 /// only take the processors from each other.
 pub struct Crew {
     threads: usize,
-    _alone: MutexGuard<'static, ()>,
+    number: usize,
+}
+
+/// Who has it. Work that has crashed never gives it back.
+struct Holder {
+    number: usize,
+    fall: Option<Arc<Fall>>,
+}
+
+static HOLDER: Mutex<Option<Holder>> = Mutex::new(None);
+
+fn holder() -> MutexGuard<'static, Option<Holder>> {
+    HOLDER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Crew {
     /// `None` if another one has it, or if there are fewer processors than `least`.
     pub fn take(least: usize) -> Option<Self> {
-        static ALONE: Mutex<()> = Mutex::new(());
+        static NUMBERS: AtomicUsize = AtomicUsize::new(0);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         if threads < least {
             return None;
         }
-        let alone = match ALONE.try_lock() {
-            Ok(alone) => alone,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return None,
-        };
+        let mut holder = holder();
+        let has = |own: &Holder| !own.fall.as_ref().is_some_and(|fall| fall.has_crashed());
+        if holder.as_ref().is_some_and(has) {
+            return None;
+        }
+        let number = NUMBERS.fetch_add(1, Relaxed);
+        *holder = Some(Holder {
+            number,
+            fall: fall::current(),
+        });
         Some(Self {
             // More hardly help, because all of them read the same memory.
             threads: threads.min(16),
-            _alone: alone,
+            number,
         })
     }
 
@@ -40,6 +58,15 @@ impl Crew {
     }
 }
 
+impl Drop for Crew {
+    fn drop(&mut self) {
+        let mut holder = holder();
+        if holder.as_ref().is_some_and(|own| own.number == self.number) {
+            *holder = None;
+        }
+    }
+}
+
 /// Runs a function for each number below `count`, on this thread and up to `threads - 1`
 /// more, and returns when all are done. If one panics, so does this.
 pub fn split(threads: usize, count: usize, run: &(dyn Fn(usize) + Sync)) {
@@ -49,14 +76,17 @@ pub fn split(threads: usize, count: usize, run: &(dyn Fn(usize) + Sync)) {
             run(i);
         }
     };
-    std::thread::scope(|scope| {
+    let _waited = std::thread::scope(|scope| {
         for _ in 1..threads.min(count) {
+            let helper = fall::helper();
             // Without another thread, the others do its part.
             let _ = std::thread::Builder::new()
                 .name("split".into())
-                .spawn_scoped(scope, work);
+                .spawn_scoped(scope, move || helper.run(work));
         }
         work();
+        // If one of them crashes, this thread waits for ever, and reads nothing any more.
+        fall::waiting()
     });
 }
 

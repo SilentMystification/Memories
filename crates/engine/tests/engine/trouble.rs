@@ -206,3 +206,41 @@ fn work_waits_after_too_many_ends() {
         assert!(!ui.careful);
     }
 }
+
+#[test]
+fn a_decoder_that_crashes_ends_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, photos) = (dir.path().join("library"), dir.path().join("photos"));
+    for i in 0..6 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1);
+    }
+    const END: &[u8] = b"a_decoder_that_crashes_ends_nothing_else";
+    Engine::pretend_crashes(END);
+    let bad = photos.join("3.jpg");
+    let mut file = fs::read(&bad).unwrap();
+    file.extend(END);
+    fs::write(&bad, &file).unwrap();
+    // Nobody tries it again, also when it is opened, and the others are as always.
+    let open_all = |ui: &mut Ui| {
+        ui.until_imported(6);
+        ui.settle();
+        for photo in ui.scene.snapshot.photos.id.to_vec() {
+            ui.engine.want(vec![want(photo, Source::Original(300))]);
+            ui.settle();
+        }
+        (ui.originals.len(), ui.left_out.clone())
+    };
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    assert_eq!(open_all(&mut ui), (5, vec![bad.clone()]), "told once");
+    assert_eq!(ui.scene.snapshot.photos.len(), 6);
+    drop(ui);
+
+    // Not even after the next start, until it is another file.
+    let mut ui = Ui::start(&data);
+    assert_eq!(open_all(&mut ui), (5, Vec::new()));
+    drop(ui);
+    fs::write(&bad, &file[..file.len() - END.len()]).unwrap();
+    let mut ui = Ui::start(&data);
+    assert_eq!(open_all(&mut ui), (6, Vec::new()));
+}

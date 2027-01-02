@@ -1336,6 +1336,7 @@ impl Shared {
                 Event::NoRoom(disk) => self.notices.no_room(disk.as_ref()),
                 Event::Careful(careful) => self.notices.careful(careful),
                 Event::LeftOut(files) => self.notices.left_out(&files),
+                Event::DecoderCrashed(file) => self.notices.decoder_crashed(file),
                 // One can still be on its way when the last window is hidden.
                 Event::Stats(_) if self.hidden => {}
                 Event::Stats(stats) => self.overlay.take(stats, now),

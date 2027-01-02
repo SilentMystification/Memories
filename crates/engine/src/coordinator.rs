@@ -892,6 +892,8 @@ pub(crate) fn run(
         true => (Journal::none(), Default::default()),
         false => Journal::open(&data_dir, &this_build()),
     };
+    let told = events.clone();
+    journal.tell(move |file| told.send(Event::DecoderCrashed(file)));
     let _open = Open::new(&journal);
     let reader = db.reader();
     let preferences = settings::load(&catalog);

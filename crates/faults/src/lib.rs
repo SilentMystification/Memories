@@ -5,6 +5,7 @@
 //! - [`Kind`] says what a failure is about, whatever library reported it. What is done about it
 //!   depends on nothing else. Full disks are waited for and damaged libraries are repaired, for
 //!   example. See `coordinator/trouble.rs` in `memories-engine`.
+//! - [`fall`] stops a thread that crashes while it decodes, and the program goes on.
 //! - [`Journal`] is for what nothing inside of a process can catch, such as a decoder of the
 //!   system or a driver that takes the program down. It knows at the next start which files were
 //!   open then.
@@ -13,6 +14,7 @@
 
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+pub mod fall;
 mod journal;
 pub mod whole;
 
@@ -27,6 +29,8 @@ use std::time::{Duration, Instant};
 pub enum Kind {
     /// An error in the program itself, or in a library that it uses.
     Panic,
+    /// A decoder has crashed. Only its thread has ended.
+    Crash,
     /// There is no space on the disk.
     Full,
     /// The contents of a file are not what they have to be.

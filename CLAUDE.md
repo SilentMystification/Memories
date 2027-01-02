@@ -15,6 +15,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 - **An upgrade never loses what the user said.** `crates/catalog/tests/formats` has a library of each released format, written by the program of that time. They never change. A new format needs one too, or the tests fail; see the top of `tests/catalog/formats.rs`.
 - **Never block the UI thread.** No file or database access, no waiting on locks, channels or the GPU. Send a command and read the latest snapshot.
 - **Heavy work goes through the scheduler** with a `Priority`. Do not start your own thread pools.
+- **No file may end the program.** Everything that reads the contents of a photo or video runs in `decoding` (`work.rs` in `engine`) or `memories_scheduler::isolate`, and holds no lock that others need. See "A file never ends the program" in `docs/architecture.md`.
 - **No thread that hangs or fails may stop the program.** Each kind of job has an answer in `crates/engine/src/failing.rs` for whoever waits for it, and the user gets a notice. Long work calls `memories_scheduler::alive()`. Never wait for a driver without a limit, and never for a thread on the UI thread.
 - **Keep one photo's GPU stages on one GPU.** Avoid reading results back to the CPU between stages.
 - **Treat photo files as untrusted input.** Malformed files return errors; they must not panic or allocate without limits.

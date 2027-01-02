@@ -118,6 +118,17 @@ fn current<T>(ask: impl FnOnce(&Watched) -> T) -> Option<T> {
     CURRENT.with(|current| current.borrow().as_deref().map(ask))
 }
 
+pub(crate) fn of_this_thread() -> Option<Arc<Watched>> {
+    CURRENT.with(|current| current.borrow().clone())
+}
+
+/// Runs something for the job of another thread, which waits for it.
+pub(crate) fn on_behalf(job: Option<Arc<Watched>>, run: impl FnOnce()) {
+    CURRENT.with(|current| *current.borrow_mut() = job);
+    run();
+    CURRENT.with(|current| *current.borrow_mut() = None);
+}
+
 /// The job on this thread goes on. To be called within long work, such as after each part of a
 /// large file. Does nothing elsewhere.
 pub fn alive() {

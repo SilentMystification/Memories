@@ -2,6 +2,7 @@
 //! of its own, and whoever wants the result waits only so long. A thread that is stuck cannot
 //! be ended, so it is left alone, and its place stays taken: if all are, nothing more is begun.
 
+use memories_faults::Kind;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -35,6 +36,8 @@ pub enum GaveUp {
     Stopped,
     /// It ended without a result.
     Broken,
+    /// The driver or a decoder of the system has crashed.
+    Crashed,
 }
 
 struct Place<const N: usize> {
@@ -112,15 +115,25 @@ impl<const N: usize> Places<N> {
             // Given back last, after the result was sent.
             let place = place;
             let send = send;
-            if let Ok(made) = memories_faults::catch("a picture of a video", || work(place.kind)) {
-                let _ = send.send(made);
-            }
+            let kind = place.kind;
+            let made = memories_scheduler::isolate("a picture of a video", move || {
+                let _others = memories_faults::fall::others();
+                work(kind)
+            });
+            let _ = send.send(made.map_err(|fault| match fault.kind {
+                Kind::Crash => GaveUp::Crashed,
+                _ => GaveUp::Broken,
+            }));
         });
         started.map_err(|_| (Some(kind), GaveUp::Broken))?;
+        let with_kind = |made: Result<T, GaveUp>| match made {
+            Ok(made) => Ok((kind, made)),
+            Err(why) => Err((Some(kind), why)),
+        };
         let begun = Instant::now();
         let why = loop {
             match result.recv_timeout(LOOK) {
-                Ok(made) => return Ok((kind, made)),
+                Ok(made) => return with_kind(made),
                 Err(RecvTimeoutError::Disconnected) => return Err((Some(kind), GaveUp::Broken)),
                 Err(RecvTimeoutError::Timeout) if stop() => break GaveUp::Stopped,
                 Err(RecvTimeoutError::Timeout) if begun.elapsed() >= most => break GaveUp::Stuck,
@@ -131,7 +144,7 @@ impl<const N: usize> Places<N> {
         // It can have ended in the last moment. If not, it cannot give its place back before
         // this is noted.
         match result.try_recv() {
-            Ok(made) => return Ok((kind, made)),
+            Ok(made) => return with_kind(made),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 return Err((Some(kind), GaveUp::Broken))
             }

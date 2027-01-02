@@ -6,11 +6,13 @@
 //! owner of the queue, plus its workers. Submitting and cancelling only touch
 //! atomics and send a message, so they are safe on the UI thread.
 
+mod isolate;
 mod lane;
 mod split;
 mod urgency;
 mod watch;
 
+pub use isolate::{crash, isolate, Crash};
 pub use lane::{Job, Lane, LaneConfig, LaneStats, SubmitError, Task, Ticket};
 
 pub use split::{split, Crew};

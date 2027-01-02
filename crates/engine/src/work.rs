@@ -105,6 +105,7 @@ fn note(event: &Event) {
         Event::Fatal(text) => error!("{text}"),
         Event::Stopped => error!("the library stopped because of an error"),
         Event::LibraryDamaged(way) => warn!("the way back: {way:?}"),
+        Event::DecoderCrashed(file) => warn!("left out, because a decoder crashed: {file:?}"),
         Event::LeftOut(files) => warn!("left out, because the program ended twice: {files:?}"),
         Event::Careful(true) => warn!("the work in the background waits after too many ends"),
         Event::Problem(text) | Event::Warning(text) | Event::Critical(text) => warn!("{text}"),
@@ -156,8 +157,8 @@ pub(crate) type Kept = (Slots, Arc<Places>);
 /// Milliseconds the last original took, and its size.
 pub(crate) type LastOriginal = Arc<Mutex<Option<(f32, u32, u32)>>>;
 
-/// Why a file is not opened that has ended the program twice.
-pub(crate) const LEFT_OUT: &str = "Memories ended two times while it read this file. Use Refresh \
+/// Why a file is not opened that has made a decoder crash, or ended the program twice.
+pub(crate) const LEFT_OUT: &str = "A decoder crashed when Memories read this file. Use Refresh \
                                    library in the settings to try it again";
 
 pub(crate) enum Work {
@@ -464,6 +465,23 @@ fn guarded<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
     memories_faults::attempt("a part of a job", run)
 }
 
+/// For everything that reads the contents of a file of the user. Also a crash in it counts as
+/// nothing found, and then the file that is open in the [`Journal`] is left out from then on.
+pub(crate) fn decoding<T: Send>(run: impl FnOnce() -> Option<T> + Send) -> Option<T> {
+    memories_scheduler::isolate("a file of the user", run).ok()?
+}
+
+/// As [`read_metadata`].
+pub(crate) fn metadata_of(path: &Path) -> std::io::Result<Metadata> {
+    let crashed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "a decoder crashed");
+    decoding(|| Some(read_metadata(path))).unwrap_or_else(|| Err(crashed()))
+}
+
+/// What a look at the whole contents says. `None` if that is not possible at all.
+fn health_of(file: &[u8]) -> Option<Health> {
+    decoding(|| Some(image::check(&picture(file)?)))
+}
+
 /// What [`Work::Plan`] has found.
 #[derive(Debug)]
 pub(crate) struct Planned {
@@ -613,7 +631,10 @@ impl Context {
                 if let Some(file) = file.filter(|file| image::is_heic(file)) {
                     let crew = memories_scheduler::Crew::take(2);
                     let threads = crew.as_ref().map_or(1, |crew| crew.threads());
-                    heic::compare(&file, threads, &cancelled);
+                    decoding(|| {
+                        heic::compare(&file, threads, &cancelled);
+                        Some(())
+                    });
                 }
             }
             Work::LookForUpdate(this, program, track, asked) => {
@@ -1304,7 +1325,7 @@ impl Context {
                         }
                     }
                     let merged = edit.merged.then(|| self.merged(*photo)).flatten();
-                    let made = guarded(|| thumbnail_of(target, &file, merged.as_deref()));
+                    let made = thumbnail_of(target, &file, merged.as_deref());
                     if made.is_none() {
                         self.found_unreadable(*photo);
                     }
@@ -1514,7 +1535,8 @@ impl Context {
                 let most = self.max_original.load(Relaxed);
                 let found = files.iter().find_map(|file| {
                     let path = self.catalog.photo_path(*file).ok()?;
-                    guarded(|| stereo::read(&path, most))
+                    let _inside = self.journal.enter("3D", &path)?;
+                    decoding(|| stereo::read(&path, most))
                 });
                 if let Some(first) = files.first() {
                     self.event(Event::Stereo(*first, found.map(Box::new)));
@@ -1592,10 +1614,7 @@ impl Context {
                 false => Err(why),
             }
         })?;
-        let is_good = |file: &[u8]| {
-            let health = guarded(|| Some(image::check(&picture(file)?)));
-            health == Some(Health::Good)
-        };
+        let is_good = |file: &[u8]| health_of(file) == Some(Health::Good);
         for (i, step) in steps.iter().enumerate() {
             if cancelled() {
                 break;
@@ -1690,7 +1709,7 @@ impl Context {
             }
             if let Some(path) = path.as_deref().filter(|path| is_video_file(path)) {
                 // Decoding all of it would take far too long.
-                let read = || read_metadata(path).ok();
+                let read = || metadata_of(path).ok();
                 if path.is_file() {
                     let changed = || {
                         let row = known.position(photo)?;
@@ -1698,7 +1717,7 @@ impl Context {
                         known.condition[row].is_bad().then_some(())?;
                         Some(u128::from_le_bytes(hash_file(path)?) != known.content[row])
                     };
-                    let condition = match guarded(read) {
+                    let condition = match read() {
                         Some(_) if changed() == Some(true) => Condition::Damaged,
                         Some(_) => Condition::Good,
                         // Its drive has just left.
@@ -1713,7 +1732,7 @@ impl Context {
             let Some(file) = path.and_then(|path| read_once(&path)) else {
                 continue;
             };
-            let health = guarded(|| Some(image::check(&picture(&file)?)));
+            let health = health_of(&file);
             let condition = match health {
                 // It can still be another picture than it was.
                 Some(Health::Good) if self.is_changed(&known, photo, &file) => Condition::Damaged,

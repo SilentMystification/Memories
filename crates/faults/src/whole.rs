@@ -59,9 +59,9 @@ pub fn write(
     let new = path.with_file_name(name);
     // Left when the disk went away, or the program ended, while it was written.
     if new.symlink_metadata().is_ok_and(|info| info.is_file()) {
-        fs::remove_file(&new)?;
+        patiently(|| fs::remove_file(&new))?;
     }
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&new)?;
+    let mut file = patiently(|| OpenOptions::new().write(true).create_new(true).open(&new))?;
     let written = file
         .write_all(bytes)
         .and_then(|()| permissions.map_or(Ok(()), |own| file.set_permissions(own)))
@@ -82,15 +82,19 @@ pub fn write(
 /// Gives a file that is complete on the disk its name, and replaces what has it. Afterwards
 /// that is on the disk, too.
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    // Windows refuses while somebody else has the file open, such as a virus scanner that
-    // looks at each new one.
+    patiently(|| fs::rename(from, to)).map(|()| sync_folder(to))
+}
+
+/// Windows refuses while somebody else has the file open, such as a virus scanner that looks at
+/// each new one.
+fn patiently<T>(run: impl Fn() -> io::Result<T>) -> io::Result<T> {
     for wait in [5, 20, 50, 100, 200] {
-        match fs::rename(from, to) {
+        match run() {
             Err(error) if is_held(&error) => std::thread::sleep(Duration::from_millis(wait)),
-            result => return result.map(|()| sync_folder(to)),
+            result => return result,
         }
     }
-    fs::rename(from, to).map(|()| sync_folder(to))
+    run()
 }
 
 fn is_held(error: &io::Error) -> bool {
@@ -111,11 +115,11 @@ pub fn sync_folder(file: &Path) {
 /// Gives a finished file its name. Never replaces another.
 pub fn name_copy(part: &Path, target: &Path) -> io::Result<()> {
     match fs::hard_link(part, target) {
-        Ok(()) => fs::remove_file(part),
+        Ok(()) => patiently(|| fs::remove_file(part)),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(error),
         // Memory cards cannot give a file two names.
         Err(_) if target.symlink_metadata().is_ok() => Err(ErrorKind::AlreadyExists.into()),
-        Err(_) => fs::rename(part, target),
+        Err(_) => patiently(|| fs::rename(part, target)),
     }
 }
 

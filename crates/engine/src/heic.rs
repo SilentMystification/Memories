@@ -37,6 +37,7 @@ pub fn wants_trial() -> bool {
 /// Decodes a photo on both ways, while nobody waits for it.
 pub fn compare(file: &[u8], threads: usize, stop: &dyn Fn() -> bool) {
     let start = Instant::now();
+    let _others = memories_faults::fall::others();
     let Ok(own) = image::decode_heic_with(file, threads) else {
         // Another photo may tell more.
         return BEST.store(UNKNOWN, Relaxed);

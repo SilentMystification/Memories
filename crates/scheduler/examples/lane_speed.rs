@@ -49,4 +49,10 @@ fn main() {
     });
     println!("from asking to beginning: {:?}", middle(times.collect()));
     drop(scheduler);
+    let times = (0..5_000).map(|_| {
+        let begun = Instant::now();
+        assert!(memories_scheduler::isolate("nothing", || ()).is_ok());
+        begun.elapsed()
+    });
+    println!("on a thread that may crash: {:?}", middle(times.collect()));
 }

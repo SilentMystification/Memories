@@ -82,6 +82,13 @@ pub fn picture(path: &Path, longest: u32, stop: &dyn Fn() -> bool) -> Result<Pic
             warn!("the GPU is stuck with a picture of {}", path.display());
             (ON_GPU, Failure::NotNow(STUCK))
         }
+        Err((Some(kind), GaveUp::Crashed)) => {
+            if kind == ON_GPU {
+                TROUBLES.fetch_add(1, Relaxed);
+                Decoder::forget();
+            }
+            (kind, Failure::Cannot(CRASHED.into()))
+        }
         Err((kind, _)) => (kind.unwrap_or(ON_PROCESSOR), Failure::NotNow(STUCK)),
     };
     // Whatever one of them cannot do, the other may.
@@ -95,10 +102,12 @@ pub fn picture(path: &Path, longest: u32, stop: &dyn Fn() -> bool) -> Result<Pic
         // That is about the file, and says more than that something was stuck.
         Ok((_, Err(error))) if other == ON_PROCESSOR => Err(Failure::Cannot(error)),
         Ok(_) => Err(first),
+        Err((_, GaveUp::Crashed)) => Err(Failure::Cannot(CRASHED.into())),
         Err(_) => Err(Failure::NotNow(STUCK)),
     }
 }
 
+const CRASHED: &str = "it makes the decoder of Windows crash";
 const STUCK: &str = "Windows does not answer";
 
 /// With `at_once`, the decoder is told not to collect pictures before it gives out the

@@ -326,6 +326,7 @@ impl Ui {
                     Event::NoRoom(disk) => self.no_room.push(disk.is_some()),
                     Event::Careful(careful) => self.careful = careful,
                     Event::LeftOut(files) => self.left_out.extend(files),
+                    Event::DecoderCrashed(file) => self.left_out.push(file),
                     Event::Critical(message) => self.critical.push(message),
                     Event::Damaged(count) => self.damaged.push(count),
                     // For the folder chooser of the UI.

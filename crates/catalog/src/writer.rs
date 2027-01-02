@@ -472,7 +472,10 @@ impl Catalog {
         let published = snapshot.clone();
         let thread = std::thread::Builder::new()
             .name("catalog".into())
-            .spawn(move || writer.run(&inbox, &published))
+            .spawn(move || {
+                memories_faults::fall::needed();
+                writer.run(&inbox, &published)
+            })
             .map_err(|error| Error::Database(error.to_string()))?;
         Ok(Self {
             commands: Some(commands),

@@ -21,6 +21,19 @@ pub(super) fn prepare(target: Target, file: &[u8], place: gpu_import::Place) -> 
     if !target.edit.is_none() {
         return None;
     }
+    let (size, hash, prepared) = decoding(|| prepared_from(target, file))?;
+    Some(GpuJob {
+        _place: place,
+        target,
+        size,
+        hash,
+        prepared,
+    })
+}
+
+type PreparedFile = ((u32, u32), ContentHash, Prepared);
+
+fn prepared_from(target: Target, file: &[u8]) -> Option<PreparedFile> {
     let picture = &*picture(file)?;
     if sensor(file, picture, target.max.px()).is_some() {
         return None;
@@ -30,20 +43,15 @@ pub(super) fn prepare(target: Target, file: &[u8], place: gpu_import::Place) -> 
     let scan = entropy::Scan::new(&header, picture).ok()?;
     let metadata = Metadata::parse(file)?;
     let size = (metadata.width, metadata.height);
-    Some(GpuJob {
-        _place: place,
-        target,
-        size,
-        hash: content_hash(file),
-        prepared: Prepared {
-            photo: target.photo,
-            header,
-            scan,
-            orientation: metadata.orientation,
-            profile: profile(file, &metadata),
-            sizes: sizes(size, target.max),
-        },
-    })
+    let prepared = Prepared {
+        photo: target.photo,
+        header,
+        scan,
+        orientation: metadata.orientation,
+        profile: profile(file, &metadata),
+        sizes: sizes(size, target.max),
+    };
+    Some((size, content_hash(file), prepared))
 }
 
 /// How many pixels the longest side of the whole photo needs, so that what is shown of it has
@@ -66,6 +74,10 @@ pub(super) fn longest_for(edit: &Edit, whole: (u32, u32), longest: u32) -> u32 {
 
 /// Makes thumbnails on the CPU.
 pub(super) fn thumbnail(target: Target, file: &[u8]) -> Option<Store> {
+    decoding(|| made_from(target, file))
+}
+
+fn made_from(target: Target, file: &[u8]) -> Option<Store> {
     let mut longest = target.max.px();
     if !target.edit.is_none() {
         let metadata = Metadata::parse(file)?;
@@ -77,6 +89,10 @@ pub(super) fn thumbnail(target: Target, file: &[u8]) -> Option<Store> {
 
 /// The same from the merged picture that is shown instead of the photo, if there is one.
 pub(super) fn thumbnail_of(target: Target, file: &[u8], merged: Option<&[u8]>) -> Option<Store> {
+    decoding(|| made_of_all(target, file, merged))
+}
+
+fn made_of_all(target: Target, file: &[u8], merged: Option<&[u8]>) -> Option<Store> {
     let instead = merged.and_then(|merged| {
         let whole = Metadata::parse(file)?;
         let size = (whole.width, whole.height);
@@ -240,6 +256,8 @@ pub(super) fn tiled(picture: &[u8], divisor: heic::Divisor) -> Option<Rgba> {
     // If another photo has them all, half as many still help.
     let half = || std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
     let threads = crew.as_ref().map_or_else(half, |crew| crew.threads());
+    // It has threads of its own.
+    let _others = memories_faults::fall::others();
     let decoded = image::decode_heic_with(picture, threads).ok()?;
     let divisor = divisor([decoded.width, decoded.height]);
     Some(decoded.reduced(divisor, &|count, run| {
@@ -260,8 +278,14 @@ pub(super) fn recolor(profile: &Profile, image: &mut Rgba) {
     });
 }
 
+/// For tests, see [`crate::Engine::pretend_crashes`].
+pub(crate) static CRASHES: std::sync::OnceLock<&[u8]> = std::sync::OnceLock::new();
+
 /// What can be shown of a file: itself, or the preview in a RAW file.
 pub(super) fn picture(file: &[u8]) -> Option<Cow<'_, [u8]>> {
+    if CRASHES.get().is_some_and(|end| file.ends_with(end)) {
+        memories_scheduler::crash(memories_scheduler::Crash::Memory);
+    }
     if raw::is_raw(file) {
         raw::any_preview(file)
     } else {
@@ -319,6 +343,10 @@ pub(super) fn smaller(image: image::Image, most: u32) -> image::Image {
 
 /// `longest` is how many pixels the longest side has to have.
 pub(crate) fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
+    decoding(|| decode_here(file, longest))
+}
+
+fn decode_here(file: &[u8], longest: u32) -> Option<Decoded> {
     let _scope = scope("decode");
     let metadata = Metadata::parse(file)?;
     let picture = &*picture(file)?;
@@ -403,7 +431,7 @@ impl Context {
         let whole = (photos.width[row], photos.height[row]);
         let longest = target.max.px();
         let started = Instant::now();
-        let poster = guarded(|| Some(video::poster(path, longest, stop)));
+        let poster = decoding(|| Some(video::poster(path, longest, stop)));
         let poster = poster.unwrap_or_else(|| Err(Failure::Cannot("it is damaged".into())));
         let image = match poster {
             Ok(image) => image,
@@ -451,7 +479,7 @@ impl Context {
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Original> {
         let most = self.max_original.load(Relaxed);
-        let image = guarded(|| video::poster(path, px.min(most), stop).ok())?;
+        let image = decoding(|| video::poster(path, px.min(most), stop).ok())?;
         Some(Original {
             photo,
             key: 0,
@@ -477,7 +505,7 @@ impl Context {
         let whole = whole.0.max(whole.1);
         let most = self.max_original.load(Relaxed);
         let wanted = px.min(whole).min(most);
-        let image = guarded(|| album.image(&id, wanted, true))?;
+        let image = decoding(|| album.image(&id, wanted, true))?;
         let longest = image.width.max(image.height);
         let image = match edit.is_none() {
             true => image,
@@ -527,7 +555,7 @@ impl Context {
                 merged: false,
                 ..*edit
             };
-            let original = guarded(|| self.original((photo, &edit), &merged, px, stop));
+            let original = decoding(|| self.original((photo, &edit), &merged, px, stop));
             if original.is_some() || stop() {
                 return original;
             }
@@ -572,7 +600,7 @@ impl Context {
             match path.and_then(|path| read(&path)) {
                 None => self.done(Command::FileGone(candidate)),
                 Some(file) => {
-                    let original = guarded(|| self.original((photo, edit), &file, px, stop));
+                    let original = decoding(|| self.original((photo, edit), &file, px, stop));
                     if let Some(original) = original {
                         let substitute = candidate != photo;
                         return Some(Original {
@@ -589,7 +617,7 @@ impl Context {
             let raw = self.catalog.raw_path(candidate).ok().flatten();
             let file = raw.and_then(|path| read(&path));
             let original =
-                file.and_then(|f| guarded(|| self.original((photo, edit), &f, px, stop)));
+                file.and_then(|f| decoding(|| self.original((photo, edit), &f, px, stop)));
             if let Some(original) = original {
                 return Some(Original {
                     substitute: true,
@@ -609,7 +637,7 @@ impl Context {
         if known.is_none() || self.reader.info(photo).is_none() {
             return false;
         }
-        let health = guarded(|| Some(image::check(&picture(file)?)));
+        let health = health_of(file);
         if health != Some(Health::Damaged) {
             // Unreadable ones are noticed by whoever tries to decode them.
             return false;

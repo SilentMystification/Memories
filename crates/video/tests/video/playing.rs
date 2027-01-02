@@ -48,3 +48,38 @@ fn a_sound_that_windows_cannot_decode_is_decoded_by_us() {
     assert!(state.duration > 1000, "{state:?}");
     assert!(pictures > 5, "{pictures}: {state:?}");
 }
+
+/// Notes when it is dropped.
+struct Told(std::sync::mpsc::Sender<()>);
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+#[test]
+fn a_player_that_crashes_says_so() {
+    use memories_scheduler::{crash, Crash};
+    let (wake, woken) = std::sync::mpsc::channel();
+    let wake = move || {
+        let _ = wake.send(());
+    };
+    let player = memories_video::Player::start(wake, |_| {
+        crash(Crash::Memory);
+        Ok(())
+    });
+    let player = player.unwrap();
+    let (told, dropped) = std::sync::mpsc::channel();
+    player.keep(Box::new(Told(told)));
+    // Whether it crashed before or after that.
+    assert!(dropped
+        .recv_timeout(std::time::Duration::from_secs(50))
+        .is_ok());
+    let error = || player.state().and_then(|state| state.error);
+    let told = (0..1000).find_map(|_| {
+        let _ = woken.recv_timeout(std::time::Duration::from_millis(50));
+        error()
+    });
+    assert_eq!(told.as_deref(), Some("it makes the decoder crash"));
+}

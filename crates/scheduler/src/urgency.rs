@@ -1,25 +1,21 @@
 //! Tells the system which threads work in the background. Without that, an import on a computer
 //! with few processors takes them from the window and from other programs.
 
-/// How the present thread counts for the system.
-pub(crate) struct Urgency {
-    usual: bool,
+use std::cell::Cell;
+
+thread_local! {
+    static USUAL: Cell<bool> = const { Cell::new(true) };
 }
 
-impl Default for Urgency {
-    /// A new thread.
-    fn default() -> Self {
-        Self { usual: true }
-    }
+/// Whether this thread is as urgent as usual.
+pub(crate) fn now() -> bool {
+    USUAL.get()
 }
 
-impl Urgency {
-    /// Asks the system only if that changes. It may refuse, and then nothing is different.
-    pub fn set(&mut self, usual: bool) {
-        if self.usual != usual {
-            self.usual = usual;
-            tell(usual);
-        }
+/// Makes this thread as urgent as another one.
+pub(crate) fn become_like(usual: bool) {
+    if USUAL.replace(usual) != usual {
+        tell(usual);
     }
 }
 

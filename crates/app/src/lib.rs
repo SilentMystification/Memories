@@ -273,6 +273,7 @@ fn claimed(folder: PathBuf, missing: bool, usual: Option<PathBuf>) -> window::Li
 
 /// Runs the app. Ends the process if that fails.
 pub fn main() {
+    memories_faults::fall::needed();
     let ended = memories_faults::catch("the program", run).unwrap_or_else(|fault| {
         Err(format!(
             "Memories has to stop because of an error. What you changed is saved. {fault}"
@@ -286,6 +287,10 @@ pub fn main() {
     }
     platform::end(0)
 }
+
+/// Without enough memory, a decoder ends, and not the program.
+#[global_allocator]
+static MEMORY: memories_faults::fall::Memory = memories_faults::fall::Memory;
 
 #[cfg(test)]
 mod tests {

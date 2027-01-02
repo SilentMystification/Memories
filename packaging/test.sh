@@ -48,6 +48,13 @@ run() {
   echo "$name" >> "$out/failed"
   { echo "=== $name failed ($code)"; cat "$out/$number.log"; } > "$out/$number.bad"
   cat "$out/$number.bad"
+  # On GitHub, the log can only be read by who has signed in. This can be read by all.
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    local why; why=$(grep -aE -A4 "panicked at|^error|SIG|signal" "$out/$number.log" | tail -c 3000)
+    why=${why:-$(tail -n 30 "$out/$number.log" | tail -c 3000)}
+    why=${why//'%'/%25}; why=${why//$'\r'/}; why=${why//$'\n'/%0A}
+    echo "::error title=$name failed ($code)::$why"
+  fi
 }
 export -f run
 export out
