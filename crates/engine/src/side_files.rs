@@ -2,7 +2,9 @@
 //! Only after the user has confirmed it; see `CLAUDE.md`. No photo is changed, and a file that
 //! another program made only gets what it does not say yet, once the user has agreed to that.
 
+use crate::reach::Reach;
 use crate::scene::Scene;
+use crate::whole::{self, turn};
 use crate::{nest, unfinished};
 use memories_catalog::{fields, PERSON};
 use memories_core::PhotoId;
@@ -11,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// What was written, in the folder of the library: one line for each time. The last one of a
 /// file counts.
@@ -23,13 +24,6 @@ const LARGEST: u64 = 1 << 30;
 const MOST: u64 = 64 << 20;
 /// Files that are noted together, because each note waits for the disk.
 const TOGETHER: usize = 64;
-/// One at a time writes the files and their list.
-static TURN: Mutex<()> = Mutex::new(());
-
-fn turn() -> MutexGuard<'static, ()> {
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// A file that Memories wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Own {
@@ -38,6 +32,28 @@ struct Own {
     photo: PathBuf,
     /// What it was before, if another program had made it: a file in [`OLD`].
     before: Option<String>,
+    /// The same of what was written before that. A file can still be like this, if its disk
+    /// went away between the note and the writing.
+    older: Vec<String>,
+}
+
+impl Own {
+    fn wrote(&self, hash: &str) -> bool {
+        self.hash == hash || self.older.iter().any(|old| old == hash)
+    }
+
+    /// This one was written in between.
+    fn after(mut self, old: Option<&Self>) -> Self {
+        for hash in old
+            .into_iter()
+            .flat_map(|old| old.older.iter().chain([&old.hash]))
+        {
+            if !self.wrote(hash) {
+                self.older.push(hash.clone());
+            }
+        }
+        self
+    }
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -49,7 +65,9 @@ fn line(path: &Path, own: &Own) -> Option<String> {
     let photo = unfinished::line(&own.photo).filter(|photo| !photo.contains('\t'))?;
     let before = own.before.as_deref().unwrap_or_default();
     let path = unfinished::line(path)?;
-    Some(format!("{}\t{before}\t{photo}\t{path}\n", own.hash))
+    let hashes = own.older.iter().chain([&own.hash]);
+    let lines = hashes.map(|hash| format!("{hash}\t{before}\t{photo}\t{path}\n"));
+    Some(lines.collect())
 }
 
 fn parse(line: &str) -> Option<(PathBuf, Own)> {
@@ -60,6 +78,7 @@ fn parse(line: &str) -> Option<(PathBuf, Own)> {
         hash: hash.into(),
         photo: unfinished::path(photo),
         before: (!before.is_empty()).then(|| before.into()),
+        older: Vec::new(),
     };
     // The last line can be cut off, and a name must not lead out of the folder.
     let whole = |hash: &str| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
@@ -74,7 +93,12 @@ fn known(library: &Path) -> io::Result<HashMap<PathBuf, Own>> {
         Err(error) => return Err(error),
     };
     let text = String::from_utf8_lossy(&text);
-    Ok(text.lines().filter_map(parse).collect())
+    let mut out: HashMap<PathBuf, Own> = HashMap::new();
+    for (path, own) in text.lines().filter_map(parse) {
+        let own = own.after(out.get(&path));
+        out.insert(path, own);
+    }
+    Ok(out)
 }
 
 /// How many files there are that [`undo`] is about.
@@ -99,6 +123,15 @@ pub struct SideFiles {
 }
 
 impl SideFiles {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.made += other.made;
+        self.renewed += other.renewed;
+        self.added += other.added;
+        self.same += other.same;
+        self.failed += other.failed;
+        self.others.extend(other.others);
+    }
+
     pub fn text(&self) -> String {
         let counts = [
             ("New", self.made),
@@ -252,12 +285,14 @@ fn plan(
             hash: hash(text.as_bytes()),
             photo: photo.into(),
             before,
-        },
+            older: Vec::new(),
+        }
+        .after(known.get(&path)),
         path: path.clone(),
         text,
         what,
     };
-    let own = ours(&path).filter(|own| hash_now.as_ref() == Some(&own.hash));
+    let own = ours(&path).filter(|own| hash_now.as_ref().is_some_and(|now| own.wrote(now)));
     if let Some(own) = own {
         if said.is_empty() {
             return Ok(Step::TakeBack(path));
@@ -290,26 +325,6 @@ fn plan(
     }
 }
 
-/// Complete on the disk before it has its name.
-fn put(path: &Path, bytes: &[u8], over: bool) -> io::Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(".memories-new");
-    let new = path.with_file_name(name);
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&new)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let done = written.and_then(|()| match over {
-        // Somebody may have made it just now.
-        false if path.symlink_metadata().is_ok() => Err(io::ErrorKind::AlreadyExists.into()),
-        _ => fs::rename(&new, path),
-    });
-    if done.is_err() {
-        // Made just now, by this.
-        let _ = fs::remove_file(&new);
-    }
-    done
-}
-
 /// Keeps what a file was, and what it is going to be. Until that is on the disk, nothing of the
 /// user is changed.
 fn note(library: &Path, steps: &[(PhotoId, Step)]) -> io::Result<()> {
@@ -328,7 +343,7 @@ fn note(library: &Path, steps: &[(PhotoId, Step)]) -> io::Result<()> {
             if !copy.exists() {
                 let bytes = read(path)?.filter(|bytes| hash(bytes) == *before);
                 let bytes = bytes.ok_or_else(|| io::Error::other("it was changed just now"))?;
-                put(&copy, &bytes, true)?;
+                whole::write(&copy, &bytes, None, true)?;
             }
         }
         lines += &line(path, own).ok_or_else(|| io::Error::other("its name cannot be noted"))?;
@@ -344,12 +359,15 @@ fn note(library: &Path, steps: &[(PhotoId, Step)]) -> io::Result<()> {
     list.sync_all()
 }
 
-/// Only after the user has confirmed it. With `add`, also into files of other programs.
+/// Only after the user has confirmed it. With `add`, also into files of other programs. Also
+/// gives the photos whose disk is away.
 pub(crate) fn write_all(
     library: &Path,
     photos: &[(PhotoId, PathBuf, Said)],
     add: bool,
-) -> SideFiles {
+    reach: &Reach,
+    stop: &dyn Fn() -> bool,
+) -> (SideFiles, Vec<PhotoId>) {
     let _turn = turn();
     let mut out = SideFiles::default();
     let mut known = match known(library) {
@@ -357,14 +375,19 @@ pub(crate) fn write_all(
         Err(error) => {
             memories_log::warn!("the list of .xmp files cannot be read: {error}");
             out.failed = photos.len();
-            return out;
+            return (out, Vec::new());
         }
     };
+    let mut rest = Vec::new();
     let mut taken_back = false;
     for some in photos.chunks(TOGETHER) {
         let mut steps = Vec::new();
         for (photo, path, said) in some {
             memories_scheduler::alive();
+            if stop() || reach.skips(path) {
+                rest.push(*photo);
+                continue;
+            }
             match plan(library, &known, path, said, add) {
                 Ok(step) => {
                     if let Step::Write { path, own, .. } = &step {
@@ -372,6 +395,7 @@ pub(crate) fn write_all(
                     }
                     steps.push((*photo, step));
                 }
+                Err(_) if reach.lost(path) => rest.push(*photo),
                 Err(error) => {
                     memories_log::warn!("an .xmp file was not written: {error}");
                     out.failed += 1;
@@ -385,6 +409,10 @@ pub(crate) fn write_all(
         }
         for (photo, step) in steps {
             memories_scheduler::alive();
+            let file = match &step {
+                Step::Write { path, .. } | Step::TakeBack(path) => path.clone(),
+                _ => PathBuf::new(),
+            };
             let done = match step {
                 Step::Same => {
                     out.same += 1;
@@ -397,10 +425,12 @@ pub(crate) fn write_all(
                 }
                 Step::Write {
                     path, text, what, ..
-                } => put(&path, text.as_bytes(), what != What::Made).map(|()| match what {
-                    What::Made => out.made += 1,
-                    What::Renewed => out.renewed += 1,
-                    What::Added => out.added += 1,
+                } => whole::write(&path, text.as_bytes(), None, what != What::Made).map(|()| {
+                    match what {
+                        What::Made => out.made += 1,
+                        What::Renewed => out.renewed += 1,
+                        What::Added => out.added += 1,
+                    }
                 }),
                 Step::TakeBack(path) => take_back(library, &path, &known[&path]).map(|_| {
                     out.renewed += 1;
@@ -409,6 +439,10 @@ pub(crate) fn write_all(
                 }),
             };
             if let Err(error) = done {
+                if reach.lost(&file) {
+                    rest.push(photo);
+                    continue;
+                }
                 memories_log::warn!("an .xmp file was not written: {error}");
                 out.failed += 1;
             }
@@ -417,7 +451,7 @@ pub(crate) fn write_all(
     if taken_back {
         save(library, &known);
     }
-    out
+    (out, rest)
 }
 
 /// What became of undoing.
@@ -431,6 +465,13 @@ pub struct SideFilesUndone {
 }
 
 impl SideFilesUndone {
+    /// Those that were kept are looked at again each time.
+    pub(crate) fn add(&mut self, other: Self) {
+        self.removed += other.removed;
+        self.restored += other.restored;
+        self.kept = other.kept;
+    }
+
     pub fn text(&self) -> String {
         format!(
             "The .xmp files were undone. Removed: {}. As they were before: {}. Left as they are: {}.",
@@ -458,7 +499,7 @@ fn take_back(library: &Path, path: &Path, own: &Own) -> io::Result<Undone> {
     if own.before.as_ref() == Some(&now) {
         return Ok(Undone::Gone);
     }
-    if now != own.hash {
+    if !own.wrote(&now) {
         return Err(io::Error::other("the file was changed since"));
     }
     let Some(before) = &own.before else {
@@ -469,7 +510,7 @@ fn take_back(library: &Path, path: &Path, own: &Own) -> io::Result<Undone> {
     if hash(&old) != *before {
         return Err(io::Error::other("the copy of the old file is damaged"));
     }
-    put(path, &old, true)?;
+    whole::write(path, &old, None, true)?;
     Ok(Undone::Restored)
 }
 
@@ -480,7 +521,7 @@ fn save(library: &Path, known: &HashMap<PathBuf, Own>) {
     lines.sort_unstable();
     let saved = match lines.is_empty() {
         true => fs::remove_file(&list),
-        false => put(&list, lines.concat().as_bytes(), true),
+        false => whole::write(&list, lines.concat().as_bytes(), None, true),
     };
     if let Err(error) = saved {
         // The copies stay too: the old list still speaks of them.
@@ -500,8 +541,8 @@ fn save(library: &Path, known: &HashMap<PathBuf, Own>) {
 }
 
 /// Only after the user has confirmed it: removes the files that were made, and gives those of
-/// other programs back what they were.
-pub(crate) fn undo(library: &Path) -> SideFilesUndone {
+/// other programs back what they were. Those whose disk is away stay in the list.
+pub(crate) fn undo(library: &Path, reach: &Reach, stop: &dyn Fn() -> bool) -> SideFilesUndone {
     let _turn = turn();
     let mut out = SideFilesUndone::default();
     let Ok(mut known) = known(library) else {
@@ -509,10 +550,14 @@ pub(crate) fn undo(library: &Path) -> SideFilesUndone {
     };
     known.retain(|path, own| {
         memories_scheduler::alive();
+        if stop() || reach.skips(path) {
+            return true;
+        }
         match take_back(library, path, own) {
             Ok(Undone::Removed) => out.removed += 1,
             Ok(Undone::Restored) => out.restored += 1,
             Ok(Undone::Gone) => {}
+            Err(_) if reach.lost(path) => return true,
             Err(error) => {
                 memories_log::warn!("an .xmp file was not undone: {error}");
                 out.kept += 1;
@@ -528,6 +573,24 @@ pub(crate) fn undo(library: &Path) -> SideFilesUndone {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::volumes::ListVolumes;
+
+    fn write_all(library: &Path, all: &[(PhotoId, PathBuf, Said)], add: bool) -> SideFiles {
+        let volumes: ListVolumes = std::sync::Arc::new(Vec::new);
+        super::write_all(
+            library,
+            all,
+            add,
+            &Reach::new(&volumes, Vec::new()),
+            &|| false,
+        )
+        .0
+    }
+
+    fn undo(library: &Path) -> SideFilesUndone {
+        let volumes: ListVolumes = std::sync::Arc::new(Vec::new);
+        super::undo(library, &Reach::new(&volumes, Vec::new()), &|| false)
+    }
 
     fn said(words: &[&str]) -> Said {
         Said {

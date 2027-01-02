@@ -73,6 +73,7 @@ struct Test {
     spreads: Vec<Spread>,
     brought: Vec<(Bring, Brought)>,
     problems: Vec<String>,
+    paused: Vec<memories_engine::Pause>,
     preferences: Option<Preferences>,
     begun: Vec<Progress>,
     hook: Arc<Mutex<Hook>>,
@@ -103,6 +104,7 @@ impl Test {
             spreads: Vec::new(),
             brought: Vec::new(),
             problems: Vec::new(),
+            paused: Vec::new(),
             preferences: None,
             begun: Vec::new(),
             hook: Arc::new(Mutex::new(Box::new(|_| Ok(())))),
@@ -182,6 +184,7 @@ impl Test {
                     Event::Removed(removed) => self.removed.push(removed),
                     Event::Spread(spread) => self.spreads.push(spread),
                     Event::Brought(how, result) => self.brought.push((how, result)),
+                    Event::Paused(all) => self.paused = all,
                     Event::Preferences(preferences) => self.preferences = Some(*preferences),
                     Event::Problem(text) | Event::Fatal(text) => self.problems.push(text),
                     Event::Done(number) => self.done = number,
@@ -595,6 +598,47 @@ fn a_failure_in_the_middle_is_told_and_harms_nothing() {
 }
 
 #[test]
+fn what_is_on_a_disk_that_leaves_is_removed_when_it_is_back() {
+    let mut test = Test::new(&[
+        ("photos/1.jpg", photo(1, true)),
+        ("photos/2.jpg", photo(2, true)),
+        ("one/1.jpg", photo(1, true)),
+        ("two/2.jpg", photo(2, true)),
+    ]);
+    test.import(&["photos", "one", "two"], 2);
+    let review = test.review();
+    let names = ["one", "two"].map(|name| test.path(name));
+    let copies = |v: &&memories_engine::Version| names.iter().any(|name| v.path.starts_with(name));
+    let files = review.pictures.iter().flat_map(|picture| {
+        let keep: Vec<bool> = picture.files.iter().map(|v| !copies(&v)).collect();
+        picture.removals(&keep)
+    });
+    // While the first one goes, the disk of the second one leaves.
+    let (two, drawer) = (test.path("two"), test.path("drawer"));
+    test.hook(move |file| {
+        if !file.starts_with(&two) && two.exists() {
+            fs::rename(&two, &drawer).unwrap();
+        }
+        Ok(())
+    });
+    let mut files: Vec<_> = files.collect();
+    files.sort_by_key(|file| file.photo);
+    let second = |t: &Test| t.in_bin();
+    test.engine.remove_duplicates(files, true);
+    test.finish("the first");
+    if test.paused.is_empty() {
+        // The one on the second disk was first, so the disk did not leave in between.
+        return assert_eq!(second(&test), 2);
+    }
+    assert!(test.removed.is_empty() && test.paused[0].left == 1);
+    assert_eq!(second(&test), 1);
+    fs::rename(test.path("drawer"), test.path("two")).unwrap();
+    let result = test.result();
+    assert_eq!((result.files, result.skipped.len()), (2, 0), "{result:?}");
+    assert!(test.has("photos/1.jpg") && test.has("photos/2.jpg"));
+}
+
+#[test]
 fn it_can_be_stopped() {
     let mut test = Test::new(&four());
     test.import(&["photos", "backup"], 4);
@@ -666,9 +710,16 @@ fn after_a_crash_nothing_is_moved_without_asking() {
     let result = test.result();
     assert!(result.interrupted);
     assert_eq!(result.files, 2);
-    assert!(!journal.exists());
     test.settle(4);
     assert_eq!(test.in_bin(), 2);
+    // The other two go only after the user has said so once more.
+    assert_eq!((test.paused[0].left, &test.paused[0].away), (2, &None));
+    test.hook(|_| Ok(()));
+    test.engine.go_on(test.paused[0].id);
+    assert_eq!(test.result().files, 2);
+    test.settle(4);
+    assert_eq!(test.in_bin(), 4);
+    assert!(test.paused.is_empty() && !journal.exists());
     assert!(test
         .scene
         .snapshot

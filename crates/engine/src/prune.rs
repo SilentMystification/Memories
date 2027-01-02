@@ -12,6 +12,7 @@
 //! - Files of other programs beside a photo are never moved.
 
 use crate::review::{Pair, Seen, Step};
+use crate::unfinished::was_moved;
 use memories_ingest::{is_bin, modified};
 use std::fs::{File, Metadata};
 use std::io::{self, ErrorKind, Read};
@@ -293,10 +294,8 @@ fn try_remove(
         other.is_still_there(kept, false)?;
         held.is_still_there(gone, true)?;
         let result = bin.put(&gone.path);
-        let is_gone = gone
-            .path
-            .symlink_metadata()
-            .is_err_and(|error| error.kind() == ErrorKind::NotFound);
+        // Not if its folder is gone as well, because then its disk has left.
+        let is_gone = was_moved(&gone.path);
         if other.is_still_there(kept, false).is_err() {
             return Err(Refusal::Stop(format!(
                 "{} should have stayed, but it has changed. Please look at it, and at the \

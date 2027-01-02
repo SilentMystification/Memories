@@ -219,7 +219,7 @@ impl Activity {
             notes.push(bytes(result.bytes));
         }
         if result.interrupted {
-            notes.push("Removing duplicates was interrupted and does not go on".into());
+            notes.push("Removing duplicates was interrupted".into());
         }
         if let Some(why) = result.skipped.first() {
             let stay = counted(result.skipped.len(), "file");

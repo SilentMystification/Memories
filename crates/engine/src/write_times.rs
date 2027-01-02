@@ -1,23 +1,17 @@
 //! Writes the date of photos into their files. Only after the user has confirmed it, and said
 //! how many files change; see `CLAUDE.md`.
 
-use crate::unfinished;
+use crate::reach::Reach;
+use crate::whole::{self, turn};
+use crate::{unfinished, PhotoId};
 use memories_ingest::{dates, put_back, retimed, time_beside};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// What the files were before, in the folder of the library: one line for each change.
 const OLD: &str = "old-dates.txt";
 const LARGEST: u64 = 256 << 20;
-/// One at a time writes the files and their list.
-static TURN: Mutex<()> = Mutex::new(());
-
-fn turn() -> MutexGuard<'static, ()> {
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// What was noted before a file was changed or made.
 #[derive(Debug, PartialEq, Eq)]
 enum Note {
@@ -115,6 +109,13 @@ pub struct TimesRestored {
 }
 
 impl TimesRestored {
+    /// Those that were kept are looked at again each time.
+    pub(crate) fn add(&mut self, other: Self) {
+        self.restored += other.restored;
+        self.removed += other.removed;
+        self.kept = other.kept;
+    }
+
     pub fn text(&self) -> String {
         format!(
             "Old dates put back. Files changed: {}. .xmp files removed: {}. Left as they are: {}.",
@@ -124,8 +125,12 @@ impl TimesRestored {
 }
 
 /// Only after the user has confirmed it. The latest change first.
-/// Also gives the files that it was about.
-pub(crate) fn restore(library: &Path) -> (TimesRestored, Vec<PathBuf>) {
+/// Also gives the files that it was about. Those whose disk is away stay in the list.
+pub(crate) fn restore(
+    library: &Path,
+    reach: &Reach,
+    stop: &dyn Fn() -> bool,
+) -> (TimesRestored, Vec<PathBuf>) {
     let _turn = turn();
     let mut out = TimesRestored::default();
     let mut left = Vec::new();
@@ -133,11 +138,16 @@ pub(crate) fn restore(library: &Path) -> (TimesRestored, Vec<PathBuf>) {
     for note in notes(library).into_iter().rev() {
         memories_scheduler::alive();
         let (Note::Jpeg(_, _, path) | Note::Beside(_, path)) = &note;
+        if stop() || reach.skips(path) {
+            left.push(note);
+            continue;
+        }
         files.push(path.clone());
         match undo(&note) {
             Ok(Undone::Restored) => out.restored += 1,
             Ok(Undone::Removed) => out.removed += 1,
             Ok(Undone::Nothing) => {}
+            Err(_) if reach.lost(path) => left.push(note),
             Err(error) => {
                 memories_log::warn!("an old date was not put back: {error}");
                 out.kept += 1;
@@ -181,7 +191,7 @@ fn undo(note: &Note) -> io::Result<Undone> {
                 return Ok(Undone::Nothing);
             }
             let new = put_back(&bytes, old, *time).ok_or_else(changed)?;
-            replace(path, &new, info.permissions())?;
+            whole::write(path, &new, Some(info.permissions()), true)?;
             Ok(Undone::Restored)
         }
         Note::Beside(time, path) => {
@@ -224,6 +234,12 @@ pub struct TimesWritten {
 }
 
 impl TimesWritten {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.changed += other.changed;
+        self.beside += other.beside;
+        self.kept += other.kept;
+    }
+
     pub fn text(&self) -> String {
         format!(
             "Dates written. Files changed: {}. New .xmp files: {}. Not written: {}.",
@@ -237,21 +253,33 @@ enum Done {
     Beside,
 }
 
-pub(crate) fn write_all(library: &Path, files: &[(PathBuf, i64)]) -> TimesWritten {
+/// A photo, its file, and the date to write into it.
+pub(crate) type Dated = (PhotoId, PathBuf, i64);
+
+/// Also gives those whose disk is away.
+pub(crate) fn write_all(
+    library: &Path,
+    files: &[Dated],
+    reach: &Reach,
+    stop: &dyn Fn() -> bool,
+) -> (TimesWritten, Vec<Dated>) {
     let _turn = turn();
     let mut out = TimesWritten::default();
-    for (path, taken) in files {
-        memories_scheduler::alive();
-        match write(library, path, *taken) {
-            Ok(Done::Changed) => out.changed += 1,
-            Ok(Done::Beside) => out.beside += 1,
-            Err(error) => {
-                memories_log::warn!("a date was not written: {error}");
-                out.kept += 1;
-            }
+    let [mut changed, mut beside] = [0; 2];
+    let write = |_, (_, path, taken): &Dated| {
+        match write(library, path, *taken)? {
+            Done::Changed => changed += 1,
+            Done::Beside => beside += 1,
         }
-    }
-    out
+        Ok(())
+    };
+    let failed = |_: &Dated, error| {
+        memories_log::warn!("a date was not written: {error}");
+        out.kept += 1;
+    };
+    let rest = reach.each(files, |(_, path, _)| path, stop, write, failed);
+    (out.changed, out.beside) = (changed, beside);
+    (out, rest)
 }
 
 fn write(library: &Path, path: &Path, taken: i64) -> io::Result<Done> {
@@ -269,55 +297,49 @@ fn write(library: &Path, path: &Path, taken: i64) -> io::Result<Done> {
         File::open(path)?.take(MOST).read_to_end(&mut bytes)?;
         if let Some((new, old)) = retimed(&bytes, taken).zip(dates(&bytes)) {
             note(library, &Note::Jpeg(taken, old, path.to_owned()))?;
-            replace(path, &new, info.permissions())?;
+            whole::write(path, &new, Some(info.permissions()), true)?;
             return Ok(Done::Changed);
         }
     }
     let text = time_beside(taken).ok_or_else(|| io::Error::other("the year does not fit"))?;
     let beside = path.with_extension("xmp");
     if beside.symlink_metadata().is_ok() {
+        // Written just before the disk went away, or the program ended.
+        let info = fs::metadata(&beside)?;
+        if info.len() == text.len() as u64 && fs::read(&beside)? == text.as_bytes() {
+            return Ok(Done::Beside);
+        }
         return Err(io::Error::other("there is an .xmp file already"));
     }
     note(library, &Note::Beside(taken, beside.clone()))?;
     // Never over one that is there: another program may have put much into it.
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(beside)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    whole::write(&beside, text.as_bytes(), None, false)?;
     Ok(Done::Beside)
-}
-
-/// The new contents are complete on the disk before they take the place of the old ones.
-fn replace(path: &Path, bytes: &[u8], permissions: fs::Permissions) -> io::Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(".memories-new");
-    let new = path.with_file_name(name);
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&new)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.set_permissions(permissions))
-        .and_then(|()| file.sync_all());
-    drop(file);
-    let done = written.and_then(|()| fs::rename(&new, path));
-    if done.is_err() {
-        // Made just now, by this.
-        let _ = fs::remove_file(&new);
-    }
-    done
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::volumes::ListVolumes;
+
+    fn write_all(library: &Path, files: &[Dated]) -> TimesWritten {
+        let volumes: ListVolumes = std::sync::Arc::new(Vec::new);
+        let reach = Reach::new(&volumes, Vec::new());
+        super::write_all(library, files, &reach, &|| false).0
+    }
+
+    fn restore(library: &Path) -> TimesRestored {
+        let volumes: ListVolumes = std::sync::Arc::new(Vec::new);
+        let reach = Reach::new(&volumes, Vec::new());
+        super::restore(library, &reach, &|| false).0
+    }
 
     #[test]
     fn other_files_get_a_new_file_beside_and_nothing_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let raw = dir.path().join("a.arw");
         fs::write(&raw, "raw").unwrap();
-        let files = [(raw.clone(), 1_000_000_000)];
+        let files = [(PhotoId(1), raw.clone(), 1_000_000_000)];
         let library = dir.path().join("library");
         fs::create_dir(&library).unwrap();
         assert_eq!(write_all(&library, &files).beside, 1);
@@ -327,11 +349,11 @@ mod tests {
         fs::write(&beside, "mine").unwrap();
         assert_eq!(write_all(&library, &files).kept, 1);
         // What somebody else has written is not removed.
-        assert_eq!(restore(&library).0.kept, 1);
+        assert_eq!(restore(&library).kept, 1);
         assert_eq!(fs::read_to_string(&beside).unwrap(), "mine");
         assert_eq!(fs::read_to_string(&raw).unwrap(), "raw");
         fs::write(&beside, time_beside(1_000_000_000).unwrap()).unwrap();
-        assert_eq!(restore(&library).0.removed, 1);
+        assert_eq!(restore(&library).removed, 1);
         assert!(!beside.exists() && kept(&library) == [0, 0]);
     }
 }

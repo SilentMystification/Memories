@@ -21,15 +21,16 @@ use crate::people::{self, guess_people, Eyes, FaceModelNews, OpenFaces, PeopleGu
 use crate::phones;
 use crate::possible::{self, Compared};
 use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
+use crate::reach::{Need, Reach};
 use crate::reading::{self, Desk, OpenReader};
 use crate::review::{self, Records, Removal, Step};
 use crate::scene::{self, Built, Request};
 use crate::search;
-use crate::second_disk::{Checked, SecondDisk};
+use crate::second_disk::{self, Checked, SecondDisk};
 use crate::stats::Sampler;
 use crate::stereo;
 use crate::things::{place_keys, spots, Facts, Searches};
-use crate::unfinished;
+use crate::unfinished::{self, Asked};
 use crate::video;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::FaceModel;
@@ -70,6 +71,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
 mod exporting;
+mod writing;
+pub(crate) use writing::Did;
 mod pictures;
 mod recognizing;
 mod scanning;
@@ -174,14 +177,21 @@ pub(crate) enum Work {
     Metadata(FolderId, Vec<FoundFile>, Batch),
     /// Lists what has to be done to add these files and folders.
     /// With the process that has begun it, if that was an earlier one.
-    /// The last one is a process that has not finished it.
-    Plan(Vec<PathBuf>, (Bring, ImportFolders), PathBuf, Option<u32>),
+    Plan(
+        Vec<PathBuf>,
+        (Bring, ImportFolders),
+        PathBuf,
+        Option<u32>,
+        Vec<Need>,
+    ),
+    /// Finds out on which disks these are, for the unfinished work with this number.
+    FindDisks(u32, Vec<Need>),
     /// Removes what a process has left incomplete in this folder.
     ClearUp(PathBuf, u32),
     /// Copies these photos, or moves them.
-    Bring(Vec<Shot>, Bring, PathBuf),
+    Bring(Vec<Shot>, Bring, PathBuf, Vec<Need>),
     /// Writes a copy of a photo.
-    Export(PhotoId, Arc<Export>),
+    Export(PhotoId, Arc<Export>, Vec<Need>),
     Layout {
         request: Request,
         slots: Option<Slots>,
@@ -195,7 +205,8 @@ pub(crate) enum Work {
     Merge(PhotoId, Vec<PhotoId>),
     /// Whether the drives of missing folders are back.
     /// Whether missing drives are back, and whether these photos can be read again.
-    Drives(Vec<PhotoId>),
+    /// And whether what paused work needs is there again.
+    Drives(Vec<PhotoId>, Vec<(u32, Vec<Need>)>),
     /// Searches the folder of a photo, and all others that are missing.
     /// Faces, text in photos, and what photos show.
     Recognition(Recognition),
@@ -268,17 +279,20 @@ pub(crate) enum Work {
     },
     /// All of a photo without what the user changed, for changing it.
     Plain(PhotoId, u32),
-    /// Files and the date to write into each, which the user has confirmed.
-    WriteTimes(Vec<(PathBuf, i64)>),
-    RestoreTimes,
-    /// `true` if files of other programs are added to.
-    WriteSideFiles(Vec<(PhotoId, memories_ingest::Said)>, bool),
-    UndoSideFiles,
+    /// Goes on with this task of the list of unfinished work, with what was said about its
+    /// photos. See `work/writing.rs`. The last one ends it.
+    Write(
+        u32,
+        Arc<Asked>,
+        Arc<Vec<(PhotoId, memories_ingest::Said)>>,
+        Vec<Need>,
+        Arc<AtomicBool>,
+    ),
     BestShot(Vec<PhotoId>),
     /// See [`crate::cleanup`]. The last one ends it.
     CleanUp(Arc<Scene>, Arc<AtomicBool>),
-    /// See [`Command::SecondDisk`]. The last one ends it.
-    SecondDisk(PathBuf, Option<Arc<Vec<crate::Alone>>>, Arc<AtomicBool>),
+    /// Looks for a copy of each photo there. The last one ends it.
+    SecondDisk(PathBuf, Arc<AtomicBool>),
     /// Reads the first of these files that has pictures for both eyes.
     Stereo(Vec<PhotoId>),
     /// For a photo, this file.
@@ -303,10 +317,11 @@ impl Work {
             Work::Metadata(..) => "read metadata",
             Work::Plan(..) => "plan an import",
             Work::ClearUp(..) => "clear up",
+            Work::FindDisks(..) => "look for disks",
             Work::Bring(..) => "copy photos",
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
-            Work::Drives(_) => "look for drives",
+            Work::Drives(..) => "look for drives",
             Work::Recognition(job) => job.name(),
             Work::FindCards => "look for graphics cards",
             Work::TryHeic(_) => "compare decoders",
@@ -339,10 +354,13 @@ impl Work {
             Work::Thumbnail { .. } => "thumbnail",
             Work::Original { .. } => "original",
             Work::Plain(..) => "photo to change",
-            Work::WriteTimes(_) => "write dates into files",
-            Work::RestoreTimes => "put old dates back",
-            Work::WriteSideFiles(..) => "write .xmp files",
-            Work::UndoSideFiles => "undo .xmp files",
+            Work::Write(_, task, ..) => match **task {
+                Asked::Copy(..) => "copy to a second disk",
+                Asked::Times(_) => "write dates into files",
+                Asked::OldTimes => "put old dates back",
+                Asked::SideFiles(..) => "write .xmp files",
+                _ => "undo .xmp files",
+            },
             Work::SecondDisk(..) => "look at a second disk",
             Work::CleanUp(..) => "look for photos to do without",
             Work::BestShot(_) => "compare the shots of a burst",
@@ -438,6 +456,32 @@ impl Outbox {
 /// A panic in what is run counts as nothing found.
 fn guarded<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
     memories_faults::attempt("a part of a job", run)
+}
+
+/// What [`Work::Plan`] has found.
+#[derive(Debug)]
+pub(crate) struct Planned {
+    pub how: Bring,
+    pub into: PathBuf,
+    pub shots: Vec<Shot>,
+    pub result: Brought,
+    /// Files that come from a phone after these.
+    pub rest: usize,
+    /// What could not be looked at, because its disk is away.
+    pub away: Vec<Need>,
+}
+
+impl Planned {
+    pub fn nothing(how: Bring, into: &Path, result: Brought) -> Self {
+        Self {
+            how,
+            into: into.to_owned(),
+            shots: Vec::new(),
+            result,
+            rest: 0,
+            away: Vec::new(),
+        }
+    }
 }
 
 pub(crate) struct Context {
@@ -642,37 +686,17 @@ impl Context {
                 self.done(Command::MetadataRead(files.len(), result));
             }
             Work::ClearUp(folder, process) => unfinished::clear(folder, *process),
-            Work::Plan(paths, by, into, before) => {
+            Work::FindDisks(id, needs) => {
+                let volumes = (self.volumes)();
+                let folders = self.catalog.snapshot().folders;
+                let needs = needs.iter().cloned();
+                let needs = needs
+                    .map(|need| need.on_its_disk(&volumes, &folders))
+                    .collect();
+                self.done(Command::DisksFound(*id, needs));
+            }
+            Work::Plan(paths, by, into, before, needs) => {
                 let how = &by.0;
-                let mut paths = paths.clone();
-                if before.is_some() {
-                    if how.removes() {
-                        paths.retain(|path| !unfinished::was_moved(path));
-                    }
-                    if *how != Bring::Reference && !into.is_dir() {
-                        // Making it anew could hide a disk that is not connected.
-                        self.event(Event::Problem(format!(
-                            "Adding photos was interrupted, and cannot go on because {} is \
-                             not there. Please add them again",
-                            into.display()
-                        )));
-                        paths.clear();
-                    }
-                    // A card that was taken out, for example. What waits of a phone is ours.
-                    let away =
-                        |path: &PathBuf| !path.exists() && !phones::is_staged(&self.library, path);
-                    if *how != Bring::Reference {
-                        if let Some(gone) = paths.iter().find(|path| away(path)) {
-                            self.event(Event::Problem(format!(
-                                "Adding photos was interrupted, and cannot go on with {} \
-                                 because it is not there. Please add it again",
-                                gone.display()
-                            )));
-                        }
-                        paths.retain(|path| !away(path));
-                    }
-                }
-                let paths = paths.as_slice();
                 if *how == Bring::Reference {
                     let (folders, files) = bring::sort(paths);
                     let nothing = folders.is_empty() && files.is_empty();
@@ -687,22 +711,31 @@ impl Context {
                             "There are no photos in what you added".into(),
                         ));
                     }
-                    let nothing = Brought::default();
-                    self.done(Command::Planned(*how, into.clone(), Vec::new(), nothing, 0));
+                    let planned = Planned::nothing(*how, into, Brought::default());
+                    self.done(Command::Planned(planned));
                 } else {
                     let snapshot = self.catalog.snapshot();
                     let known = snapshot.folders.iter();
-                    let paths = match is_away(into, known.map(|folder| &*folder.path)) {
-                        true => {
-                            self.event(Event::Problem(format!(
-                                "Nothing was added: {} is not there. Is its drive connected?",
-                                into.display()
-                            )));
-                            &[]
+                    // Later, making it anew could hide a disk that is not connected.
+                    if before.is_none() && !is_away(into, known.map(|folder| &*folder.path)) {
+                        if let Err(error) = std::fs::create_dir_all(into) {
+                            warn!("the folder for new photos was not made: {error}");
                         }
-                        false => paths,
+                    }
+                    let reach = self.reach_of_import(needs);
+                    reach.look_at_all();
+                    let mut paths = match reach.no_target() {
+                        true => Vec::new(),
+                        false => paths.clone(),
                     };
-                    let mut paths = paths.to_vec();
+                    paths.retain(|path| !reach.skips(path));
+                    // What was moved before, or deleted.
+                    let staged = |path: &PathBuf| phones::is_staged(&self.library, path);
+                    if before.is_some() {
+                        paths.retain(|path| path.exists() || staged(path));
+                    }
+                    // Phones that were taken away.
+                    let mut gone = Vec::new();
                     let (mut rest, mut failed) = (0, Brought::default());
                     if *how == Bring::Camera {
                         let go_on = || {
@@ -716,7 +749,9 @@ impl Context {
                             let (phones, listed) = (&*self.phones, &self.listed);
                             let done = phones::fetch(&self.library, phones, folder, listed, &go_on);
                             rest += done.rest;
-                            if let (true, Some(error)) = (done.stopped, &done.error) {
+                            if done.gone {
+                                gone.push(Need::new(folder, false));
+                            } else if let (true, Some(error)) = (done.stopped, &done.error) {
                                 self.event(Event::Problem(format!(
                                     "Not all photos of the phone were copied: {error}"
                                 )));
@@ -729,10 +764,16 @@ impl Context {
                             done.connected
                         });
                     }
-                    let (mut shots, mut result) =
-                        bring::plan(&paths, into, *by, &cancelled, &|count| {
+                    let (mut shots, mut result) = bring::plan(
+                        &paths,
+                        into,
+                        *by,
+                        &cancelled,
+                        &|count| {
                             self.found.fetch_add(count, Relaxed);
-                        });
+                        },
+                        &|folder| reach.lost(folder),
+                    );
                     result.add(failed);
                     if *how == Bring::Camera {
                         self.leave_out_copied(&mut shots);
@@ -746,34 +787,63 @@ impl Context {
                             unfinished::clear(&folder, *process);
                         }
                     }
-                    self.done(Command::Planned(*how, into.clone(), shots, result, rest));
+                    gone.extend(reach.away());
+                    self.done(Command::Planned(Planned {
+                        how: *how,
+                        into: into.clone(),
+                        shots,
+                        result,
+                        rest,
+                        away: gone,
+                    }));
                 }
             }
-            Work::Export(photo, how) => {
+            Work::Export(photo, how, needs) => {
                 let path = self.catalog.photo_path(*photo).ok();
                 let inside = path.as_deref().map(|path| {
                     self.begins(path);
                     self.journal.enter("export", path)
                 });
-                let result = if cancelled() {
+                let mut needs = needs.clone();
+                needs.extend(self.library_needs());
+                let reach = Reach::new(&self.volumes, needs);
+                let folder = &how.folder;
+                // One that the user has just chosen and that was deleted is not waited for.
+                let deleted = !how.again && folder.parent().is_some_and(Path::is_dir);
+                let result = if !folder.is_dir() && !deleted && reach.no_target() {
+                    Err("its folder is away".into())
+                } else if cancelled() {
                     Err("it was stopped".into())
                 } else if matches!(inside, Some(None)) {
                     Err(LEFT_OUT.into())
                 } else {
                     // Whatever is wrong with one photo, the others follow.
                     let result = guarded(|| Some(self.export(*photo, how)));
-                    result.unwrap_or_else(|| Err("it cannot be read".into()))
+                    let result = result.unwrap_or_else(|| Err("it cannot be read".into()));
+                    result.inspect_err(|_| {
+                        // Otherwise it is the fault of a disk that has left.
+                        let lost = path.as_deref().is_some_and(|path| reach.lost(path));
+                        if !lost && !deleted {
+                            reach.no_target();
+                        }
+                    })
                 };
-                self.done(Command::Exported(*photo, result));
+                let away = reach.away();
+                self.done(Command::Exported(*photo, result, away));
             }
-            Work::Bring(shots, how, into) => {
+            Work::Bring(shots, how, into, needs) => {
                 let mut result = Brought::default();
                 let mut places = Vec::new();
                 let snapshot = self.catalog.snapshot();
                 let recent = unhashed_sizes(&snapshot);
+                // At the place of a disk that has left can be another one, or an empty folder.
+                let reach = self.reach_of_import(needs);
+                reach.look_at_all();
                 for shot in shots {
+                    let all = shot.all_files();
+                    let lost = || reach.no_target() || all.iter().any(|file| reach.skips(file));
                     // What is left stays where it is.
-                    if !cancelled() {
+                    if !cancelled() && !lost() {
                         if let Some(file) = shot.photo_files().next() {
                             self.begins(file);
                         }
@@ -786,8 +856,24 @@ impl Context {
                             self.note_contents(shot, &snapshot);
                         }
                         let mut from = Vec::new();
-                        let brought =
-                            bring::bring(&shot.placed(), *how, &known, &mut from, &mut places);
+                        let placed = shot.placed();
+                        let mut brought =
+                            bring::bring(&placed, *how, &known, &mut from, &mut places);
+                        if brought.failed > 0 && !all.iter().any(|file| reach.lost(file)) && !lost()
+                        {
+                            // A disk can also leave for a moment. If nothing was moved yet, all
+                            // of it can be done again.
+                            if all.iter().all(|file| file.exists()) {
+                                warn!("a photo is copied once more");
+                                brought =
+                                    bring::bring(&placed, *how, &known, &mut from, &mut places);
+                            }
+                        }
+                        let whole = brought.failed == 0;
+                        if !whole && lost() {
+                            // It is planned again once the disk is back.
+                            (brought.failed, brought.error) = (0, None);
+                        }
                         // Where a file of a phone waited says nothing about it, but the
                         // place on the phone does.
                         if from
@@ -805,7 +891,7 @@ impl Context {
                         if let Err(error) = self.catalog.came_from(from).wait() {
                             self.out.fault(error);
                         }
-                        if *how == Bring::Camera && brought.failed == 0 {
+                        if *how == Bring::Camera && whole {
                             self.note_copied(shot);
                             // They are in the library now, and our own copies can go.
                             for file in shot.photo_files() {
@@ -817,7 +903,7 @@ impl Context {
                         result.add(brought);
                     }
                 }
-                self.done(Command::Brought(result, places));
+                self.done(Command::Brought(result, places, reach.away()));
             }
             Work::Layout {
                 request,
@@ -918,10 +1004,11 @@ impl Context {
                 let found = guarded(|| Some(search::examples(facts, &files, habits, seed)));
                 self.event(Event::Examples(Arc::new(found.unwrap_or_default())));
             }
-            Work::Drives(photos) => {
+            Work::Drives(photos, paused) => {
                 let folders = self.catalog.snapshot().folders;
                 let files = |folder| self.catalog.files(folder).unwrap_or_default();
-                let seen = drives::look(&(self.volumes)(), &folders, files);
+                let volumes = (self.volumes)();
+                let seen = drives::look(&volumes, &folders, files);
                 let can_be_read = |photo: &PhotoId| {
                     let path = self.catalog.photo_path(*photo).ok();
                     let file = path.and_then(|path| memories_ingest::open(&path).ok());
@@ -930,7 +1017,22 @@ impl Context {
                     })
                 };
                 let photos = photos.iter().copied().filter(can_be_read).collect();
-                self.done(Command::DrivesSeen(seen, photos));
+                // One of them is enough to go on with a part.
+                let back = paused.iter().filter_map(|(id, needs)| {
+                    memories_scheduler::alive();
+                    let now = |need: &Need| {
+                        let staged = phones::is_staged(&self.library, &need.path);
+                        if staged && !phones::is_connected(&self.library, &*self.phones, &need.path)
+                        {
+                            return None;
+                        }
+                        Some((need.path.clone(), need.now(&volumes)?))
+                    };
+                    let moves: Vec<_> = needs.iter().filter_map(now).collect();
+                    (!moves.is_empty()).then_some((*id, moves))
+                });
+                let back = back.collect();
+                self.done(Command::DrivesSeen(seen, photos, back));
             }
             Work::FindOriginal(photo) => {
                 let found = guarded(|| self.find_folders(*photo, &cancelled));
@@ -1114,8 +1216,9 @@ impl Context {
                 self.done(Command::RemovalPlanned(steps, refused));
             }
             Work::Remove(steps) => {
-                let error = self.remove_all(steps, &cancelled).err();
-                self.done(Command::RemovalDone(error));
+                let reach = Reach::new(&self.volumes, self.library_needs());
+                let error = self.remove_all(steps, &reach, &cancelled).err();
+                self.done(Command::RemovalDone(error, reach.away()));
             }
             Work::Check(photos) => {
                 let changed = self.check(photos, &cancelled);
@@ -1254,23 +1357,16 @@ impl Context {
                     self.done(Command::OriginalDone(*photo, *px, cancelled.clone()));
                 }
             }
-            Work::WriteTimes(files) => {
-                let done = crate::write_times::write_all(&self.library, files);
-                let files = files.iter().map(|(path, _)| path.clone()).collect();
-                self.done(Command::TimesWritten(done, files));
-                let [jpeg, beside] = crate::write_times::kept(&self.library);
-                self.event(Event::OldDates { jpeg, beside });
-            }
-            Work::WriteSideFiles(said, add) => {
-                let path = |(photo, said): &(PhotoId, memories_ingest::Said)| {
-                    let path = self.catalog.photo_path(*photo).ok()?;
-                    Some((*photo, path, said.clone()))
-                };
-                let photos: Vec<_> = said.iter().filter_map(path).collect();
-                let done = crate::side_files::write_all(&self.library, &photos, *add);
-                self.event(Event::SideFiles(done));
-                let kept = crate::side_files::kept(&self.library);
-                self.event(Event::SideFilesKept(kept));
+            Work::Write(id, task, said, needs, stop) => {
+                let mut needs = needs.clone();
+                needs.extend(self.library_needs());
+                let reach = Reach::new(&self.volumes, needs);
+                reach.look_at_all();
+                let stop = || stop.load(Relaxed) || cancelled();
+                if let Some((did, rest)) = self.write(task, said, &reach, &stop) {
+                    self.done(Command::Written(*id, did, rest, reach.away()));
+                }
+                self.tell_what_was_written(task);
             }
             Work::BestShot(shots) => {
                 // Made once, and not for every question.
@@ -1320,47 +1416,29 @@ impl Context {
                     false => Cleanup::Found(found),
                 });
             }
-            Work::SecondDisk(folder, files, stop) => {
+            Work::SecondDisk(folder, stop) => {
                 let stop = || stop.load(Relaxed) || cancelled();
                 let tell = |how| self.event(Event::SecondDisk(how));
-                let result = match files {
-                    Some(files) => {
-                        let on = |done| tell(SecondDisk::Copying(done));
-                        SecondDisk::Copied(crate::second_disk::copy(folder, files, &stop, &on))
-                    }
-                    None => {
-                        let folders = self.catalog.snapshot().folders.clone();
-                        let all = folders.iter().filter(|own| own.enabled).filter_map(|own| {
-                            Some((own.clone(), self.catalog.files(own.id).ok()?))
-                        });
-                        let all: Vec<_> = all.collect();
-                        let on = |done| tell(SecondDisk::Checking(done));
-                        let found = crate::second_disk::check(folder, &all, &stop, &on);
-                        let own = volume_of(&(self.volumes)(), folder).map(|own| own.id);
-                        let same = |(other, _): &(memories_catalog::Folder, _)| {
-                            other.volume.as_ref().map(|other| &other.id) == own.as_ref()
-                        };
-                        SecondDisk::Checked(Checked {
-                            same_disk: own.is_some() && all.iter().any(same),
-                            ..found
-                        })
-                    }
+                let folders = self.catalog.snapshot().folders.clone();
+                let all = folders
+                    .iter()
+                    .filter(|own| own.enabled)
+                    .filter_map(|own| Some((own.clone(), self.catalog.files(own.id).ok()?)));
+                let all: Vec<_> = all.collect();
+                let on = |done| tell(SecondDisk::Checking(done));
+                let found = second_disk::check(folder, &all, &stop, &on);
+                let own = volume_of(&(self.volumes)(), folder).map(|own| own.id);
+                let same = |(other, _): &(memories_catalog::Folder, _)| {
+                    other.volume.as_ref().map(|other| &other.id) == own.as_ref()
                 };
-                // What was copied before counts.
-                let ended = matches!(result, SecondDisk::Checked(_)) && stop();
-                tell(if ended { SecondDisk::Stopped } else { result });
-            }
-            Work::UndoSideFiles => {
-                let done = crate::side_files::undo(&self.library);
-                self.event(Event::Warning(done.text()));
-                let kept = crate::side_files::kept(&self.library);
-                self.event(Event::SideFilesKept(kept));
-            }
-            Work::RestoreTimes => {
-                let (done, files) = crate::write_times::restore(&self.library);
-                self.done(Command::TimesRestored(done, files));
-                let [jpeg, beside] = crate::write_times::kept(&self.library);
-                self.event(Event::OldDates { jpeg, beside });
+                let found = Checked {
+                    same_disk: own.is_some() && all.iter().any(same),
+                    ..found
+                };
+                tell(match stop() {
+                    true => SecondDisk::Stopped,
+                    false => SecondDisk::Checked(found),
+                });
             }
             Work::Files(view, photos) => {
                 let of_photo = |photo: &PhotoId| {
@@ -1470,9 +1548,29 @@ impl Context {
     }
 
     /// Moves one file after the other, and tells about each at once.
-    fn remove_all(&self, steps: &[Step], cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    fn remove_all(
+        &self,
+        steps: &[Step],
+        reach: &Reach,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        reach.look_at_all();
+        let files = |step: &Step| {
+            let pairs = step.pairs.iter();
+            let files = pairs.flat_map(|pair| [&pair.gone.path, &pair.kept.path]);
+            files.cloned().collect::<Vec<_>>()
+        };
+        let skips = |step: &Step| files(step).iter().any(|file| reach.skips(file));
         let mut bin = (self.bin)()?;
-        prune::has_room(steps, &mut *bin)?;
+        let there: Vec<Step> = steps.iter().filter(|step| !skips(step)).cloned().collect();
+        prune::has_room(&there, &mut *bin).or_else(|why| {
+            reach.look_at_all();
+            // Otherwise the disk has left while it was asked.
+            match there.iter().any(skips) {
+                true => Ok(()),
+                false => Err(why),
+            }
+        })?;
         let is_good = |file: &[u8]| {
             let health = guarded(|| Some(image::check(&picture(file)?)));
             health == Some(Health::Good)
@@ -1481,20 +1579,43 @@ impl Context {
             if cancelled() {
                 break;
             }
+            if skips(step) {
+                self.done(Command::Removed(i, Moved::default(), true));
+                continue;
+            }
             self.begins(Path::new(&step.record.path));
             let moved = guarded(|| Some(prune::remove(step, &mut *bin, &is_good)));
             let moved = moved.unwrap_or_else(|| Moved {
                 refusal: Some(Refusal::Stop("Something unexpected has happened".into())),
                 ..Default::default()
             });
+            let failed = moved.files == 0 && moved.refusal.is_some();
+            // All of the files are where they were, and are looked at again later.
+            if failed && files(step).iter().any(|file| reach.lost(file)) {
+                self.done(Command::Removed(i, Moved::default(), true));
+                continue;
+            }
             let stop = match &moved.refusal {
                 Some(Refusal::Stop(why)) => Err(why.clone()),
                 _ => Ok(()),
             };
-            self.done(Command::Removed(i, moved));
+            self.done(Command::Removed(i, moved, false));
             stop?;
         }
         Ok(())
+    }
+
+    /// Without the folders in which photos of phones wait: these are ours, and always there.
+    fn reach_of_import(&self, needs: &[Need]) -> Reach<'_> {
+        let mut needs = needs.to_vec();
+        needs.retain(|need| !phones::is_staged(&self.library, &need.path));
+        Reach::new(&self.volumes, needs)
+    }
+
+    /// The folders of the library, for work that needs their files.
+    fn library_needs(&self) -> Vec<Need> {
+        let snapshot = self.catalog.snapshot();
+        snapshot.folders.iter().map(Need::of).collect()
     }
 
     fn install_update(&self, release: &Release, program: &Path, stop: &AtomicBool) -> Update {

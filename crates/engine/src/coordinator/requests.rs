@@ -1,5 +1,6 @@
 //! Does what a command asks for.
 
+use super::paused::{LongTask, Pause};
 use super::*;
 
 impl Coordinator {
@@ -8,39 +9,56 @@ impl Coordinator {
             Command::AddFolder(path) => self.add(path, None, Came::Added),
             Command::AddFiles(folder, names) => self.add(folder, Some(names), Came::Added),
             Command::Bring(paths, how, into) => {
-                let task = Asked::Bring(paths.clone(), how, into.clone());
-                let id = self.unfinished.add(task);
+                let id = self.begin(Asked::Bring(paths.clone(), how, into.clone()));
                 let request = Asking {
                     id,
                     ..Default::default()
                 };
                 self.to_bring.push_back((paths, how, into, request));
             }
-            Command::Planned(how, into, shots, planned, rest) => {
+            Command::DisksFound(id, needs) => self.unfinished.found(id, needs),
+            Command::GoOn(id) => self.go_on(id, &[]),
+            Command::DropPaused(id) => self.drop_paused(id),
+            Command::Planned(planned) => {
                 let Some(mut request) = self.planning.take() else {
                     return;
                 };
                 let mut result = std::mem::take(&mut request.so_far);
                 let places = std::mem::take(&mut request.places);
-                result.add(planned);
+                result.add(planned.result);
                 let done = result.photos + result.known + result.failed;
+                let coming = planned.shots.iter().map(Shot::photos).sum::<usize>();
                 self.bringing = Some(Bringing {
-                    how,
-                    into,
+                    how: planned.how,
+                    into: planned.into,
                     jobs: 0,
-                    photos: done + shots.iter().map(Shot::photos).sum::<usize>() + rest,
-                    waiting: shots.into(),
+                    photos: done + coming + planned.rest,
+                    waiting: planned.shots.into(),
                     result,
                     places,
-                    rest,
+                    rest: planned.rest,
+                    away: planned.away,
                     request,
                 });
             }
-            Command::Brought(result, places) => {
+            Command::Brought(mut result, mut places, away) => {
                 if let Some(bringing) = &mut self.bringing {
+                    // Copied before a pause, and counted then.
+                    let seen = &bringing.request.seen;
+                    let again = |place: &&PathBuf| {
+                        let name = place.file_name().and_then(|name| name.to_str());
+                        seen.contains(*place) && name.is_some_and(crate::is_photo)
+                    };
+                    let again = places.iter().filter(again).count();
+                    result.known = result.known.saturating_sub(again);
+                    places.retain(|place| !seen.contains(place));
                     bringing.places.extend(places);
                     bringing.jobs -= 1;
                     bringing.result.add(result);
+                    if away.iter().any(|need| need.target) {
+                        bringing.waiting.clear();
+                    }
+                    paused::add_needs(&mut bringing.away, away);
                 }
             }
             Command::Export(photos, format, folder) => {
@@ -58,16 +76,21 @@ impl Coordinator {
                     plain,
                     again: false,
                 };
-                let id = self
-                    .unfinished
-                    .add(Asked::Export(photos.clone(), how.clone()));
+                let id = self.begin(Asked::Export(photos.clone(), how.clone()));
                 self.export(photos, how, id);
             }
             Command::Converting(left) => self.converting = left,
-            Command::Exported(photo, result) => {
+            Command::Exported(photo, result, away) => {
                 if let Some(running) = self.exporting.front_mut() {
                     if let Some(at) = running.running.iter().position(|p| *p == photo) {
                         running.running.swap_remove(at);
+                    }
+                    if !away.is_empty() {
+                        running.rest.push_back(photo);
+                        if away.iter().any(|need| need.target) {
+                            running.rest.append(&mut running.waiting);
+                        }
+                        return paused::add_needs(&mut running.away, away);
                     }
                     match result.is_ok() {
                         true => running.about.done.push(photo),
@@ -226,6 +249,12 @@ impl Coordinator {
             }
             Command::RemoveDuplicates(files, identical) => self.remove(files, identical),
             Command::StopRemoving => {
+                // Nobody means only the part that is not waiting.
+                let all = self.paused.iter().map(|own| own.news());
+                let waits =
+                    |own: &Pause| own.what == LongTask::RemoveDuplicates && own.away.is_some();
+                let waiting: Vec<u32> = all.filter(waits).map(|own| own.id).collect();
+                waiting.into_iter().for_each(|id| self.drop_paused(id));
                 if let Some(removing) = &mut self.removing {
                     removing.result.stopped = true;
                     // One that has not begun never will.
@@ -235,8 +264,13 @@ impl Coordinator {
                 }
             }
             Command::RemovalPlanned(steps, refused) => self.removal_planned(steps, refused),
-            Command::Removed(index, moved) => self.removed(index, moved),
-            Command::RemovalDone(error) => self.finish_removing(error),
+            Command::Removed(index, moved, later) => self.removed(index, moved, later),
+            Command::RemovalDone(error, away) => {
+                if let Some(removing) = &mut self.removing {
+                    removing.away = away;
+                }
+                self.finish_removing(error);
+            }
             Command::ShowAllPhotos => {
                 self.duplicates = None;
                 self.changed_by_user();
@@ -516,8 +550,9 @@ impl Coordinator {
                 self.habits.forget(since);
                 self.catalog.save_setting(HABITS.into(), self.habits.text());
             }
-            Command::DrivesSeen(seen, readable) => {
+            Command::DrivesSeen(seen, readable, back) => {
                 self.looking_for_drives = false;
+                self.disks_are_back(back);
                 for (folder, now) in &seen {
                     // Scanned once for each change, because something else can be at its place,
                     // and for as long as its files are there.
@@ -582,26 +617,31 @@ impl Coordinator {
                 let file = |photo: PhotoId| {
                     let row = known.position(photo)?;
                     let taken = known.taken[row];
-                    let path = self.catalog.photo_path(photo).ok()?;
-                    (taken != memories_catalog::NO_DATE).then_some((path, taken))
+                    (taken != memories_catalog::NO_DATE).then_some((photo, taken))
                 };
-                let files = photos.into_iter().filter_map(file).collect();
-                let _ = self.submit(Work::WriteTimes(files), Priority::Visible, 0);
+                let all: Vec<_> = photos.into_iter().filter_map(file).collect();
+                let task = Asked::Times(all);
+                let id = self.begin(task.clone());
+                self.write(id, task, None);
             }
-            Command::TimesWritten(done, files) => {
-                self.tell_about_files(Event::Warning(done.text()), files);
-                // The changed files are read again.
-                self.rescan();
-            }
+            Command::Written(id, did, rest, away) => self.written(id, did, rest, away),
             Command::WriteSideFiles(photos, add) => {
                 let said = crate::side_files::said(&self.scene, photos.as_deref());
-                let _ = self.submit(Work::WriteSideFiles(said, add), Priority::Visible, 0);
+                let all = said.iter().map(|(photo, _)| *photo).collect();
+                let task = Asked::SideFiles(all, add);
+                let id = self.begin(task.clone());
+                self.write(id, task, Some(said));
             }
             Command::SecondDisk(folder, files) => {
                 let stop = Arc::new(AtomicBool::new(false));
                 let old = std::mem::replace(&mut self.second_disk, stop.clone());
                 old.store(true, Relaxed);
-                let work = Work::SecondDisk(folder, files, stop);
+                if let Some(files) = files {
+                    let task = Asked::Copy(folder, files);
+                    let id = self.begin(task.clone());
+                    return self.write(id, task, None);
+                }
+                let work = Work::SecondDisk(folder, stop);
                 let _ = self.submit(work, Priority::Visible, 0);
             }
             Command::BestShot(shots) => {
@@ -618,15 +658,13 @@ impl Coordinator {
             }
             Command::StopSecondDisk => self.second_disk.store(true, Relaxed),
             Command::UndoSideFiles => {
-                let _ = self.submit(Work::UndoSideFiles, Priority::Visible, 0);
+                let id = self.begin(Asked::NoSideFiles);
+                self.write(id, Asked::NoSideFiles, None);
             }
             Command::Ignored(folder, found) => drop(self.ignored.insert(folder, found)),
             Command::RestoreTimes => {
-                let _ = self.submit(Work::RestoreTimes, Priority::Visible, 0);
-            }
-            Command::TimesRestored(done, files) => {
-                self.tell_about_files(Event::Warning(done.text()), files);
-                self.rescan();
+                let id = self.begin(Asked::OldTimes);
+                self.write(id, Asked::OldTimes, None);
             }
             Command::Plain(photo, px) => {
                 let work = Work::Plain(photo, px);

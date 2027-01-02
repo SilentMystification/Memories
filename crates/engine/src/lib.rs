@@ -42,6 +42,7 @@ mod phones;
 mod pins;
 mod possible;
 mod prune;
+mod reach;
 mod reading;
 mod review;
 mod scene;
@@ -58,6 +59,7 @@ mod travel;
 mod unfinished;
 mod video;
 mod volumes;
+mod whole;
 mod work;
 mod write_times;
 
@@ -70,6 +72,7 @@ pub use bring::{Bring, Brought, ImportFolders};
 pub use cameras::{Camera, CameraRule};
 pub use cleanup::{Cleanup, Spare, LARGE_VIDEO};
 pub use clock::{parse_time, shift_text, time_text};
+pub use coordinator::{LongTask, Pause};
 pub use drives::Search as OriginalSearch;
 pub use duplicates::DuplicateSet;
 pub use edits::EditChange;
@@ -593,7 +596,7 @@ pub struct Removed {
     pub error: Option<String>,
     /// The user has stopped it.
     pub stopped: bool,
-    /// It ended with the app when that last ran, and does not go on.
+    /// It ended with the app when that last ran. What is left comes as [`Event::Paused`].
     pub interrupted: bool,
 }
 
@@ -684,6 +687,9 @@ pub enum Event {
         added: usize,
         exported: usize,
     },
+    /// All large tasks that wait now: for a disk that is away, after which they go on by
+    /// themselves, or for the user. Comes whenever that changes.
+    Paused(Vec<Pause>),
     /// Photos were copied or moved into the library.
     Brought(Bring, Brought),
     /// Answer to [`Engine::export`].
@@ -1096,6 +1102,17 @@ impl Engine {
     /// and size of [`Preferences::export`]. Never replaces a file.
     pub fn export(&self, photos: Vec<PhotoId>, format: ExportFormat, folder: PathBuf) {
         self.send(Command::Export(photos, format, folder));
+    }
+
+    /// Goes on at once with a task of [`Event::Paused`]. For one that was interrupted, **only
+    /// after the user has confirmed it**: it changes or removes files.
+    pub fn go_on(&self, paused: u32) {
+        self.send(Command::GoOn(paused));
+    }
+
+    /// Ends a task of [`Event::Paused`]. What it has done stays.
+    pub fn drop_paused(&self, paused: u32) {
+        self.send(Command::DropPaused(paused));
     }
 
     /// For tests: as if the computer had this much memory.

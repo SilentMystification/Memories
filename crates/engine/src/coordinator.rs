@@ -21,18 +21,20 @@ use crate::nest;
 use crate::overview::{self, Telling};
 use crate::people::{self, AboutFaces, FaceModelNews, OpenFaces, PeopleGuess};
 use crate::prune::{Moved, OpenBin, Refusal, CAN_REMOVE};
+use crate::reach::Need;
 use crate::reading::{Desk, OpenReader};
 use crate::review::{Removal, Step};
 use crate::scene::{self, Request, Scene, View};
 use crate::search;
+use crate::second_disk::SecondDisk;
 use crate::stats::{self, Memory, Sampler, Stats};
 use crate::things::{self, Facts, Searches};
 use crate::tiny::TinyAtlas;
 use crate::unfinished::{was_moved, Asked, Entry, Going, Unfinished};
 use crate::volumes::ListVolumes;
 use crate::work::{
-    self, Context, Events, GpuLane, Kept, LastOriginal, Outbox, Recognition, Recognizer, Searched,
-    Slots, Watched, Work,
+    self, Context, Did, Events, GpuLane, Kept, LastOriginal, Outbox, Planned, Recognition,
+    Recognizer, Searched, Slots, Watched, Work,
 };
 use crate::Forget;
 use crate::{
@@ -62,6 +64,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+mod paused;
+pub use paused::{LongTask, Pause};
 mod removal;
 mod requests;
 mod scheduling;
@@ -267,7 +271,9 @@ pub(crate) enum Command {
     SuggestSearches,
     Searched(String),
     ForgetSearches(Forget),
-    DrivesSeen(Seen, Vec<PhotoId>),
+    /// What was seen of them, the photos that can be read again, and the paused tasks that can
+    /// go on, with where their places were and are.
+    DrivesSeen(Seen, Vec<PhotoId>, Vec<(u32, Vec<(PathBuf, PathBuf)>)>),
     /// The look for them has come to no end.
     DrivesStuck,
     /// A folder can be read again. What is in it is still looked through.
@@ -283,10 +289,8 @@ pub(crate) enum Command {
     Tell(Vec<PhotoId>, Telling),
     /// The user has confirmed it.
     WriteTimes(Vec<PhotoId>),
-    TimesWritten(crate::TimesWritten, Vec<PathBuf>),
     /// The user has confirmed it.
     RestoreTimes,
-    TimesRestored(crate::TimesRestored, Vec<PathBuf>),
     /// The user has confirmed it. `None` for all photos; `true` also adds to files of others.
     WriteSideFiles(Option<Vec<PhotoId>>, bool),
     /// The user has confirmed it.
@@ -375,21 +379,29 @@ pub(crate) enum Command {
     /// A photo that shows which decoder is the best one here.
     TryHeic(PhotoId),
     /// What has to be copied or moved into this folder, and what is not a photo.
-    /// The number is that of the files that come from a phone after these.
-    Planned(Bring, PathBuf, Vec<Shot>, Brought, usize),
-    /// Some of it is done.
-    /// And where the photos are now.
-    Brought(Brought, Vec<PathBuf>),
-    /// One photo is written, or why not.
-    Exported(PhotoId, Result<(), String>),
+    Planned(Planned),
+    /// On which disks the places of this unfinished work are.
+    DisksFound(u32, Vec<Need>),
+    /// Some of it is done, and where the photos are now. Then what is away, so that the rest
+    /// has to wait.
+    Brought(Brought, Vec<PathBuf>, Vec<Need>),
+    /// One photo is written, or why not. If something is away, it is written later.
+    Exported(PhotoId, Result<(), String>, Vec<Need>),
+    /// How one of the tasks of `work/writing.rs` went, what is left of it, and what is away.
+    Written(u32, Did, Option<Asked>, Vec<Need>),
+    /// Goes on with a paused task, which the user has confirmed.
+    GoOn(u32),
+    /// The user does not want the rest of a paused task.
+    DropPaused(u32),
     /// Photos left to make JPEG files of, and all of them.
     Converting([usize; 2]),
     /// Which duplicates go, and why others stay.
     RemovalPlanned(Vec<Step>, Vec<String>),
     /// What was moved to the recycle bin for one of them.
-    Removed(usize, Moved),
-    /// No more follow. With the reason if that was not the last one.
-    RemovalDone(Option<String>),
+    /// `true` if its disk is away, so that it is for later.
+    Removed(usize, Moved, bool),
+    /// No more follow. With the reason if that was not the last one, and what is away.
+    RemovalDone(Option<String>, Vec<Need>),
     Scanned {
         folder: FolderId,
         files: Vec<FoundFile>,
@@ -471,6 +483,8 @@ struct Bringing {
     places: Vec<PathBuf>,
     /// Files that come from a phone after these.
     rest: usize,
+    /// What has left, so that the rest waits.
+    away: Vec<Need>,
     request: Asking,
 }
 
@@ -486,6 +500,10 @@ struct Asking {
     so_far: Brought,
     places: Vec<PathBuf>,
     all: usize,
+    /// What was there already before a pause. It is found again, but counts once.
+    seen: HashSet<PathBuf>,
+    /// Photos that were left at the last pause, or 0.
+    left: usize,
 }
 
 /// When it was asked for, the latest first, whether it is outside the window, and its
@@ -504,6 +522,9 @@ struct Exporting {
     waiting: VecDeque<PhotoId>,
     /// In jobs that have not reported yet.
     running: Vec<PhotoId>,
+    /// These wait for a disk that is away.
+    rest: VecDeque<PhotoId>,
+    away: Vec<Need>,
     all: usize,
     result: Exported,
     about: AboutPhotos,
@@ -520,6 +541,11 @@ struct Removing {
     steps: Option<(Arc<Vec<Step>>, u32)>,
     left: usize,
     all: usize,
+    /// Only identical files may go.
+    identical: bool,
+    /// These wait for a disk that is away.
+    rest: Vec<Step>,
+    away: Vec<Need>,
     result: Removed,
     about: AboutPhotos,
 }
@@ -614,6 +640,9 @@ struct Coordinator {
     converting: [usize; 2],
     planning: Option<Asking>,
     removing: Option<Removing>,
+    writing: Vec<paused::Writing>,
+    /// Large tasks that wait for a disk, or for the user.
+    paused: Vec<paused::Paused>,
     /// Ends what is done with a second disk.
     second_disk: Arc<AtomicBool>,
     cleanup: Arc<AtomicBool>,
@@ -1070,6 +1099,8 @@ pub(crate) fn run(
         converting: [0; 2],
         planning: None,
         removing: None,
+        writing: Vec::new(),
+        paused: Vec::new(),
         second_disk: Default::default(),
         cleanup: Default::default(),
         slots_changed: false,
@@ -1431,41 +1462,6 @@ impl Coordinator {
         }
     }
 
-    /// Goes on with what an earlier process has not finished.
-    fn resume(&mut self) {
-        let (mut added, mut exported) = (0, 0);
-        for Entry { id, process, task } in self.unfinished.entries().to_vec() {
-            let before = Some(process);
-            match task {
-                Asked::Bring(paths, how, into) => {
-                    added += 1;
-                    let request = Asking {
-                        id,
-                        before,
-                        ..Default::default()
-                    };
-                    self.to_bring.push_back((paths, how, into, request));
-                }
-                Asked::Export(photos, how) => {
-                    exported += 1;
-                    let clear = Work::ClearUp(how.folder.clone(), process);
-                    let _ = self.headers.submit(Task::new(Priority::Import, clear));
-                    self.export(photos, how, id);
-                }
-                Asked::Remove(files) => {
-                    let result = self.note_removed(&files);
-                    self.unfinished.done(id);
-                    let done = files.iter().filter_map(|file| file.shown).collect();
-                    self.tell_about(Event::Removed(result), done, Vec::new());
-                }
-            }
-        }
-        if added + exported > 0 {
-            info!("unfinished: {added} imports, {exported} exports");
-            self.events.send(Event::Resumed { added, exported });
-        }
-    }
-
     /// The number of photos found changes without news.
     fn is_counting(&self) -> bool {
         !self.scanning.is_empty() || self.planning.is_some()
@@ -1480,6 +1476,8 @@ impl Coordinator {
             all: photos.len(),
             waiting: photos.into(),
             running: Vec::new(),
+            rest: VecDeque::new(),
+            away: Vec::new(),
             about: AboutPhotos::default(),
             result: Exported {
                 folder: how.folder.clone(),
@@ -1521,7 +1519,8 @@ impl Coordinator {
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
         let snapshot = &self.scene.snapshot;
         let away = || snapshot.folders.iter().any(|f| f.offline);
-        !phone && !self.looking_for_drives && (!self.gone.is_empty() || away())
+        let photos = !phone && (!self.gone.is_empty() || away());
+        !self.looking_for_drives && (photos || self.waits_for_disks())
     }
 
     fn cameras_found(&mut self, found: Vec<(Camera, Option<usize>)>) {
@@ -1531,6 +1530,10 @@ impl Coordinator {
         }
         self.cameras = found.iter().map(|(camera, _)| camera.id.clone()).collect();
         for (camera, count) in found {
+            if self.is_coming(&camera.folders) {
+                // Its photos were asked for already, and go on by themselves.
+                continue;
+            }
             let Some(count) = count.filter(|count| *count > 0) else {
                 continue;
             };

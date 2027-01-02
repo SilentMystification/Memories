@@ -423,3 +423,154 @@ fn a_drive_can_leave_at_any_moment() {
         });
     }
 }
+
+/// Whichever disk it is, and whenever it leaves: the import goes on by itself, nothing fails,
+/// and every photo is counted once.
+#[test]
+fn an_import_goes_on_when_its_disks_are_back() {
+    const PHOTOS: usize = 30;
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    fs::create_dir_all(disks.at("drawer-library/Library")).unwrap();
+    disks.plug("library", "drawer-library", "L");
+    for (round, how) in [Bring::Copy, Bring::Move, Bring::Copy, Bring::Move]
+        .into_iter()
+        .enumerate()
+    {
+        let (name, drawer) = (format!("card {round}"), format!("drawer-{round}"));
+        for i in 0..PHOTOS {
+            let number = (round * PHOTOS + i) as u64;
+            write_tiny_photo(&disks.at(&format!("{drawer}/{name}/{i}.jpg")), number);
+        }
+        disks.plug(&name, &drawer, "E");
+        let into = disks.at("L/Library");
+        ui.engine
+            .bring(vec![disks.at("E").join(&name)], how, into.clone());
+        // In the middle of it, if this computer is not quicker than that. The end is the same.
+        let there = || fs::read_dir(into.join(&name)).map_or(0, |all| all.count());
+        for _ in 0..1000 {
+            if there() > round * 5 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (id, place, away) = match round < 2 {
+            true => (name.as_str(), "E", drawer.as_str()),
+            false => ("library", "L", "drawer-library"),
+        };
+        disks.plug(id, place, away);
+        ui.settle();
+        assert!(!disks.at(place).exists(), "nothing is made at its place");
+        disks.plug(id, away, place);
+        ui.until("all of it", |ui| ui.brought.len() == round + 1);
+        let (_, result) = &ui.brought[round];
+        let counts = (result.photos, result.known, result.failed);
+        assert_eq!(counts, (PHOTOS, 0, 0), "{:?}", result.error);
+        assert!(ui.paused.is_empty());
+        ui.until_imported((round + 1) * PHOTOS);
+        let names = fs::read_dir(into.join(&name)).unwrap().count();
+        assert_eq!(names, PHOTOS, "and nothing incomplete");
+        let left = fs::read_dir(disks.at("E").join(&name)).unwrap().count();
+        assert_eq!(left, if how == Bring::Move { 0 } else { PHOTOS });
+        disks.plug(&name, "E", &format!("drawer-old-{round}"));
+    }
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+}
+
+/// Everything that writes or copies files does what it can, and the rest when the disk is back.
+/// After a restart, what changes files of the user waits for a new "yes".
+#[test]
+fn every_task_waits_for_its_disk() {
+    use memories_engine::{LongTask, Telling};
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    let home = dir.path().join("home");
+    write_photo(&home.join("a.jpg"), 1, 1);
+    write_photo(&disks.at("drawer/photos/b.jpg"), 2, 2);
+    for folder in ["out", "second"] {
+        fs::create_dir(dir.path().join(folder)).unwrap();
+    }
+    disks.plug("stick", "drawer", "E");
+    ui.engine.add_folder(home.clone());
+    ui.engine.add_folder(disks.at("E/photos"));
+    ui.until_imported(2);
+    let both: Vec<PhotoId> = ui.scene.snapshot.photos.id.iter().copied().collect();
+    ui.engine.assign(both.clone(), "Rating", "★★★★");
+    let time = || Telling::Taken(Some(1_000_000_000));
+    both.iter()
+        .for_each(|photo| ui.engine.tell(vec![*photo], time()));
+    ui.until("told", |ui| {
+        ui.scene
+            .snapshot
+            .photos
+            .taken
+            .iter()
+            .all(|at| *at == 1_000_000_000)
+    });
+    let second = dir.path().join("second");
+    let files = ["home/a.jpg", "E/photos/b.jpg"].map(|path| memories_engine::Alone {
+        file: dir.path().join(path),
+        to: path[path.len() - 5..].into(),
+    });
+
+    disks.plug("stick", "E", "drawer");
+    let out = dir.path().join("out");
+    ui.engine.export(
+        both.clone(),
+        memories_engine::ExportFormat::Jpeg,
+        out.clone(),
+    );
+    ui.engine
+        .copy_to_second_disk(second.clone(), Arc::new(files.into()));
+    ui.engine.write_times(both.clone());
+    ui.engine.write_side_files(Some(both.clone()), false);
+    ui.until("all wait", |ui| ui.paused.len() == 4);
+    assert!(ui.paused.iter().all(|own| own.left == 1), "{:?}", ui.paused);
+    let count = |folder: &Path| fs::read_dir(folder).unwrap().count();
+    assert_eq!(
+        [count(&out), count(&second)],
+        [1, 1],
+        "what was there is done"
+    );
+    assert!(home.join("a.xmp").exists());
+    assert!(ui.exported.is_empty() && ui.copied.is_empty() && ui.warnings.is_empty());
+    disks.plug("stick", "drawer", "E");
+    ui.until("nothing waits", |ui| {
+        ui.paused.is_empty() && ui.warnings.len() == 1
+    });
+    assert_eq!(
+        (ui.exported[0].done, ui.exported[0].failed),
+        (2, 0),
+        "{:?}",
+        ui.exported
+    );
+    assert_eq!((ui.copied[0].files, ui.copied[0].failed), (2, 0));
+    assert!(
+        ui.warnings[0].contains("Files changed: 2."),
+        "{:?}",
+        ui.warnings
+    );
+    let done = ui.side_files.remove(0);
+    assert_eq!((done.made, done.failed), (2, 0), "{done:?}");
+    assert_eq!([count(&out), count(&second)], [2, 2]);
+    assert!(disks.at("E/photos/b.xmp").exists());
+
+    // Taking it back is the same. One of them goes on after a restart, the other does not.
+    disks.plug("stick", "E", "drawer");
+    ui.engine.restore_times();
+    ui.engine.undo_side_files();
+    ui.until("both wait", |ui| ui.paused.len() == 2);
+    assert!(!home.join("a.xmp").exists());
+    drop(ui);
+    disks.plug("stick", "drawer", "E");
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.until("the questions", |ui| ui.paused.len() == 2);
+    assert!(ui.paused.iter().all(|own| own.away.is_none()));
+    assert!(disks.at("E/photos/b.xmp").exists() && ui.old_dates == [1, 0]);
+    let of = |ui: &Ui, what| ui.paused.iter().find(|own| own.what == what).unwrap().id;
+    ui.engine.go_on(of(&ui, LongTask::UndoSideFiles));
+    ui.engine.drop_paused(of(&ui, LongTask::RestoreTimes));
+    ui.until("the answers", |ui| ui.paused.is_empty());
+    assert!(!disks.at("E/photos/b.xmp").exists() && ui.old_dates == [1, 0]);
+    assert!(!dir.path().join("data/unfinished.txt").exists());
+}

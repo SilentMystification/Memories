@@ -14,7 +14,7 @@ use crate::workers::Workers;
 use crate::Rect;
 use memories_engine::{
     AboutPhotos, Background, Bring, Brought, Camera, Columns, ExportFormat, Exported, Folder,
-    FolderId, LowSpace, PhotoId, Progress, Quiet, Removed, Snapshot,
+    FolderId, LongTask, LowSpace, Pause, PhotoId, Progress, Quiet, Removed, Snapshot,
 };
 use std::collections::{HashMap, HashSet};
 use std::mem::{discriminant, Discriminant};
@@ -247,6 +247,8 @@ enum Topic {
     Merge,
     SecondDisk,
     Cleanup,
+    /// A large task waits, by its number.
+    Paused(u32),
 }
 
 /// What a notice offers besides closing it.
@@ -270,6 +272,10 @@ pub enum Offer {
     Page,
     /// Photos that fit this trip are put into it.
     AddToTrip(u32),
+    /// The user wants this task to go on, although it changes files.
+    GoOn(u32),
+    /// The rest of this task is not wanted any more.
+    Stop(u32),
 }
 
 impl Offer {
@@ -289,6 +295,8 @@ impl Offer {
             Self::Restart => ("Restart", 84.0),
             Self::Page => ("Open", 72.0),
             Self::AddToTrip(_) => ("Add", 72.0),
+            Self::GoOn(_) => ("Continue", 92.0),
+            Self::Stop(_) => ("Stop", 72.0),
             _ => ("Show", 72.0),
         }
     }
@@ -297,7 +305,13 @@ impl Offer {
     fn shows(&self) -> bool {
         !matches!(
             self,
-            Self::Again | Self::Install | Self::Restart | Self::Page | Self::AddToTrip(_)
+            Self::Again
+                | Self::Install
+                | Self::Restart
+                | Self::Page
+                | Self::AddToTrip(_)
+                | Self::GoOn(_)
+                | Self::Stop(_)
         )
     }
 }
@@ -358,6 +372,56 @@ struct Card {
     again: bool,
     /// The new version that it is about.
     version: Option<String>,
+}
+
+/// What a large task does, at the beginning of a title.
+fn deed(what: LongTask) -> &'static str {
+    match what {
+        LongTask::Bring(Bring::Move) => "Moving photos",
+        LongTask::Bring(Bring::Gather) => "Consolidating the library",
+        LongTask::Bring(_) => "Copying photos",
+        LongTask::Export => "Exporting",
+        LongTask::SecondDisk => "Copying to the second disk",
+        LongTask::WriteTimes => "Writing dates into files",
+        LongTask::RestoreTimes => "Putting old dates back",
+        LongTask::WriteSideFiles => "Writing .xmp files",
+        LongTask::UndoSideFiles => "Undoing .xmp files",
+        LongTask::RemoveDuplicates => "Removing duplicates",
+    }
+}
+
+fn thing(what: LongTask) -> &'static str {
+    match what {
+        LongTask::SecondDisk | LongTask::RemoveDuplicates => "file",
+        _ => "photo",
+    }
+}
+
+/// How many files change, in which way, and whether that can be undone.
+fn question(what: LongTask, left: usize) -> String {
+    match what {
+        LongTask::WriteTimes => format!(
+            "Write the dates of {} that are left? JPEG files change, and others get an .xmp \
+             file. You can put the old dates back",
+            counted(left, "photo")
+        ),
+        LongTask::RestoreTimes => format!(
+            "Put back the old dates of {}? .xmp files that Memories made for dates are removed",
+            counted(left, "file")
+        ),
+        LongTask::WriteSideFiles => format!(
+            "Write the .xmp files of {} that are left? You can undo this",
+            counted(left, "photo")
+        ),
+        LongTask::UndoSideFiles => format!(
+            "Undo {}? Those that Memories made are removed, and others get back what they said",
+            counted(left, ".xmp file")
+        ),
+        _ => format!(
+            "Move {} that are left to the recycle bin? Another copy of each stays",
+            counted(left, "duplicate")
+        ),
+    }
 }
 
 /// The first photo or video file that a text names, without its folders.
@@ -1040,6 +1104,48 @@ impl Notices {
         self.show(Topic::Room, Kind::Critical, title, note, &[]);
     }
 
+    /// Large tasks that wait, for a disk or for an answer. Those that go on are not in the list
+    /// any more, and need no news: what they do is told at the bottom left.
+    pub fn paused(&mut self, all: &[Pause]) {
+        let cards = self.cards.iter().filter(|card| !card.closing);
+        let topics: Vec<Topic> = cards.map(|card| card.topic).collect();
+        for topic in topics {
+            if matches!(topic, Topic::Paused(id) if !all.iter().any(|own| own.id == id)) {
+                self.close_topic(topic);
+            }
+        }
+        for own in all {
+            let (title, note, kind, more) = match &own.away {
+                Some(away) => (
+                    format!("{} waits for a disk", deed(own.what)),
+                    format!(
+                        "{} is not there. Connect its disk, and Memories continues by itself. \
+                         {}",
+                        away.display(),
+                        match own.left {
+                            0 => "What is done stays".into(),
+                            left => format!("{} left", counted(left, thing(own.what))),
+                        }
+                    ),
+                    Kind::Warning,
+                    Offer::Stop(own.id),
+                ),
+                None => (
+                    format!("{} was interrupted", deed(own.what)),
+                    question(own.what, own.left),
+                    Kind::Question,
+                    Offer::GoOn(own.id),
+                ),
+            };
+            let topic = Topic::Paused(own.id);
+            self.show(topic, kind, &title, note, &[]);
+            let mut cards = self.cards.iter_mut();
+            if let Some(card) = cards.find(|card| card.topic == topic && !card.closing) {
+                card.more = Some(more);
+            }
+        }
+    }
+
     /// Work in the background waits after many crashes, or goes on.
     pub fn careful(&mut self, careful: bool) {
         if !careful {
@@ -1452,8 +1558,13 @@ impl Notices {
         self.pressed = out.pressed.or_else(|| self.pressed.take());
         if let Some(id) = out.closed {
             let card = self.cards.iter().find(|card| card.id == id);
-            if let (Some(Topic::Later(value)), None) = (card.map(|c| c.topic), &self.pressed) {
-                self.declined = Some(value);
+            match (card.map(|c| (c.topic, c.notice.kind)), &self.pressed) {
+                (Some((Topic::Later(value), _)), None) => self.declined = Some(value),
+                // Whoever does not want it to go on is not asked at each start.
+                (Some((Topic::Paused(id), Kind::Question)), None) => {
+                    self.pressed = Some(Offer::Stop(id));
+                }
+                _ => {}
             }
             self.close_stack(id);
         }
@@ -1941,7 +2052,7 @@ fn write_card(card: &Card) -> Option<String> {
     // Its button to install or restart only works in the run that told it.
     if matches!(
         card.more,
-        Some(Offer::Install | Offer::Restart | Offer::Page)
+        Some(Offer::Install | Offer::Restart | Offer::Page | Offer::GoOn(_) | Offer::Stop(_))
     ) {
         return None;
     }
@@ -2461,6 +2572,47 @@ mod tests {
         let told = open(&notices);
         assert!(!told.iter().any(|title| title.contains("is full")));
         assert!(told.contains(&"2 files left out".into()), "{told:?}");
+    }
+
+    #[test]
+    fn a_task_that_waits_is_told_until_it_goes_on() {
+        let (_, mut notices) = started();
+        let waits = Pause {
+            id: 3,
+            what: LongTask::Bring(Bring::Copy),
+            left: 12,
+            away: Some("/card".into()),
+        };
+        let asks = Pause {
+            id: 4,
+            what: LongTask::WriteTimes,
+            left: 1,
+            away: None,
+        };
+        notices.paused(&[waits, asks.clone()]);
+        let open = |notices: &Notices| {
+            let cards = notices.cards.iter().filter(|card| !card.closing);
+            let cards = cards.map(|card| (card.notice.title.clone(), card.more.clone()));
+            cards.collect::<Vec<_>>()
+        };
+        let told = open(&notices);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(told.contains(&(
+            "Copying photos waits for a disk".into(),
+            Some(Offer::Stop(3))
+        )));
+        notices.paused(&[asks]);
+        let told = open(&notices);
+        let question = "Writing dates into files was interrupted";
+        assert_eq!(told, [(question.into(), Some(Offer::GoOn(4)))]);
+        // Who says no is not asked again.
+        let id = notices.cards.iter().find(|card| !card.closing).unwrap().id;
+        let closed = Drawn {
+            closed: Some(id),
+            ..Default::default()
+        };
+        notices.finish(closed, false);
+        assert_eq!(notices.pressed.take(), Some(Offer::Stop(4)));
     }
 
     #[test]

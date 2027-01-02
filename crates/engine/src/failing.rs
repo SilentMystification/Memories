@@ -84,10 +84,7 @@ fn deed(work: &Work) -> &'static str {
     match work {
         Work::Thumbnail { .. } => "make a thumbnail",
         Work::Original { .. } | Work::Plain(..) => "open a photo",
-        Work::WriteTimes(_) => "write dates into files",
-        Work::RestoreTimes => "put old dates back",
-        Work::WriteSideFiles(..) => "write .xmp files",
-        Work::UndoSideFiles => "undo .xmp files",
+        Work::Write(..) => work.name(),
         Work::SecondDisk(..) => "look at the second disk",
         Work::CleanUp(..) => "look for photos to do without",
         Work::BestShot(_) => "compare the shots of a burst",
@@ -108,7 +105,7 @@ fn deed(work: &Work) -> &'static str {
 fn photo_of(work: &Work) -> Option<PhotoId> {
     match work {
         Work::Thumbnail { photo, .. } | Work::Original { photo, .. } => Some(*photo),
-        Work::Export(photo, _) | Work::Merge(photo, _) | Work::Plain(photo, _) => Some(*photo),
+        Work::Export(photo, ..) | Work::Merge(photo, _) | Work::Plain(photo, _) => Some(*photo),
         Work::Recognition(job) => job.photo(),
         Work::OpenVideo(photo, _) => Some(*photo),
         Work::Stereo(files) => files.first().copied(),
@@ -127,6 +124,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         | Work::CheckLibrary
         | Work::SaveProfile
         | Work::ClearUp(..)
+        | Work::FindDisks(..)
         | Work::FindCards
         | Work::TryHeic(_)
         | Work::Examples(..)
@@ -134,7 +132,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         | Work::World
         | Work::Pins(..) => Vec::new(),
         // A network drive that does not answer must not end the looks for all others.
-        Work::Drives(_) => vec![Tell(Command::DrivesStuck)],
+        Work::Drives(..) => vec![Tell(Command::DrivesStuck)],
         Work::Devices => vec![Show(Event::Devices(Vec::new()))],
         Work::ListFolder(folder) => vec![Show(Event::Folders(folder.clone(), Vec::new()))],
         Work::PhotosOf(view, _) => vec![Show(Event::PhotosOf(*view, Vec::new()))],
@@ -165,18 +163,13 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         Work::Metadata(_, files, _) => {
             vec![Tell(Command::MetadataRead(files.len(), files.len()))]
         }
-        Work::Plan(_, by, into, _) => {
+        Work::Plan(_, by, into, ..) => {
             let nothing = Brought {
                 error: Some(why.into()),
                 ..Default::default()
             };
-            vec![Tell(Command::Planned(
-                by.0,
-                into.clone(),
-                Vec::new(),
-                nothing,
-                0,
-            ))]
+            let nothing = crate::work::Planned::nothing(by.0, into, nothing);
+            vec![Tell(Command::Planned(nothing))]
         }
         Work::Bring(shots, ..) => {
             let nothing = Brought {
@@ -184,16 +177,21 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
                 error: Some(why.into()),
                 ..Default::default()
             };
-            vec![Tell(Command::Brought(nothing, Vec::new()))]
+            vec![Tell(Command::Brought(nothing, Vec::new(), Vec::new()))]
         }
-        Work::Export(photo, _) => vec![Tell(Command::Exported(*photo, Err(why.into())))],
+        Work::Export(photo, ..) => {
+            vec![Tell(Command::Exported(*photo, Err(why.into()), Vec::new()))]
+        }
         Work::Layout { .. } => vec![Tell(Command::LayoutFailed)],
         Work::Duplicates(..) => vec![Tell(Command::DuplicatesFound(None))],
         Work::FindOriginal(_) => vec![Tell(Command::FoldersSearched(None))],
-        Work::Lenses(_, true) | Work::UndoSideFiles => Vec::new(),
+        Work::Lenses(_, true) => Vec::new(),
         // What was written before it failed is read at the next scan.
-        Work::WriteTimes(_) => vec![Tell(Command::TimesWritten(Default::default(), Vec::new()))],
-        Work::RestoreTimes => vec![Tell(Command::TimesRestored(Default::default(), Vec::new()))],
+        Work::Write(id, task, ..) => {
+            let failed = crate::work::Did::failed(task, why);
+            let failed = failed.map(|did| Tell(Command::Written(*id, did, None, Vec::new())));
+            failed.into_iter().collect()
+        }
         Work::CleanUp(..) => vec![Show(Event::Cleanup(crate::Cleanup::Stopped))],
         Work::BestShot(shots) => vec![Show(Event::BestShot(crate::BestShot {
             shots: shots.clone(),
@@ -201,10 +199,6 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
             ..Default::default()
         }))],
         Work::SecondDisk(..) => vec![Show(Event::SecondDisk(crate::SecondDisk::Stopped))],
-        Work::WriteSideFiles(said, _) => vec![Show(Event::SideFiles(crate::SideFiles {
-            failed: said.len(),
-            ..Default::default()
-        }))],
         Work::Lenses(_, false) => vec![Tell(Command::LensesFound(Vec::new()))],
         Work::Merge(photo, _) => vec![Tell(Command::Merged(*photo, Err(why.into())))],
         Work::Review(_) => vec![Show(Event::Review(Arc::default()))],
@@ -214,7 +208,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         }
         Work::Spread(_, false) => vec![Show(Event::Spread(Default::default()))],
         Work::PlanRemoval(..) => vec![Tell(Command::RemovalPlanned(Vec::new(), Vec::new()))],
-        Work::Remove(_) => vec![Tell(Command::RemovalDone(Some(why.into())))],
+        Work::Remove(_) => vec![Tell(Command::RemovalDone(Some(why.into()), Vec::new()))],
         Work::Check(_) => vec![Tell(Command::Checked(false))],
         Work::Lightroom(sources, _) => {
             let all = sources.iter();

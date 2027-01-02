@@ -145,6 +145,8 @@ pub(crate) struct Shot {
     files: Vec<PathBuf>,
     /// Where they go.
     directory: PathBuf,
+    /// Around that. It has to be there, and only folders inside of it are made.
+    into: PathBuf,
     /// Instead of that, they get folders of this kind in this one.
     sorted: Option<(ImportFolders, PathBuf)>,
     /// Common beginning of the names.
@@ -166,6 +168,13 @@ impl Shot {
         }
         out.twins = out.twins.iter().map(Self::placed).collect();
         out
+    }
+
+    /// All files, with those of the same shot from other folders.
+    pub fn all_files(&self) -> Vec<&Path> {
+        let twins = self.twins.iter().flat_map(Self::all_files);
+        let own = self.files.iter().map(PathBuf::as_path);
+        own.chain(twins).collect()
     }
 
     /// What took it, as a part of a name.
@@ -351,13 +360,15 @@ pub(crate) fn dated_folders(into: &Path) -> Vec<PathBuf> {
 
 /// Lists what has to be copied into `into`. Folders keep their names and everything inside
 /// them its place, except those of cameras, for which `folders` says it. `counted` hears how
-/// many photos were found, a folder at a time.
+/// many photos were found, a folder at a time. `lost` is asked about a folder that cannot be
+/// read: it does not count as failed if its disk is away.
 pub(crate) fn plan(
     paths: &[PathBuf],
     into: &Path,
     (how, folders): (Bring, ImportFolders),
     cancelled: &dyn Fn() -> bool,
     counted: &dyn Fn(usize),
+    lost: &dyn Fn(&Path) -> bool,
 ) -> (Vec<Shot>, Brought) {
     let mut out = Vec::new();
     let mut result = Brought::default();
@@ -419,6 +430,7 @@ pub(crate) fn plan(
             out.push(Shot {
                 stem: stem(first.unwrap_or_default()).to_owned(),
                 directory: directory.to_owned(),
+                into: into.to_owned(),
                 sorted: (sorted && by_date).then(|| (folders, into.to_owned())),
                 files,
                 twins: Vec::new(),
@@ -445,17 +457,21 @@ pub(crate) fn plan(
             result.known += names.filter(|name| is_photo(name)).count();
             continue;
         }
-        let entries = match fs::read_dir(&from) {
+        // All of it, or a photo could be left out without a word.
+        let entries = fs::read_dir(&from).and_then(|all| all.collect::<io::Result<Vec<_>>>());
+        let entries = match entries {
             Ok(entries) => entries,
             Err(error) => {
-                result.failed += 1;
-                let text = format!("{}: {error}", from.display());
-                result.error.get_or_insert(text);
+                if !lost(&from) {
+                    result.failed += 1;
+                    let text = format!("{}: {error}", from.display());
+                    result.error.get_or_insert(text);
+                }
                 continue;
             }
         };
         let mut files = Vec::new();
-        for entry in entries.flatten() {
+        for entry in entries {
             let hidden = entry.file_name().to_string_lossy().starts_with('.');
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() && !hidden => {
@@ -568,10 +584,28 @@ fn finish(shot: &Shot, targets: &[PathBuf], remove: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Makes a folder inside of one that has to be there. To make that one as well would put files
+/// onto another disk if its own one has left.
+fn make_inside(around: &Path, folder: &Path) -> io::Result<()> {
+    if !around.is_dir() {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let inside = folder.strip_prefix(around).map_err(io::Error::other)?;
+    let mut path = around.to_owned();
+    for part in inside.components() {
+        path.push(part);
+        match fs::create_dir(&path) {
+            Err(_) if path.is_dir() => {}
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
 /// Returns whether anything is new, and where the files are now. With `every`, a file that is
 /// there and looks the same is another one, unless both names lead to one file on the disk.
 fn bring_files(shot: &Shot, remove: bool, every: bool) -> io::Result<(bool, Vec<PathBuf>)> {
-    fs::create_dir_all(&shot.directory)?;
+    make_inside(&shot.into, &shot.directory)?;
     let mut made: HashSet<PathBuf> = HashSet::new();
     let (mut number, mut new) = (1, false);
     // Only read if it is needed.
@@ -655,11 +689,13 @@ pub(crate) fn companions(photo: &Path) -> Vec<PathBuf> {
 }
 
 /// Makes a copy with this name and compares it. If the name is taken by something else, the
-/// copy gets a number. If the same file is there already, nothing happens.
-pub(crate) fn copy_new(file: &Path, target: &Path) -> io::Result<()> {
+/// copy gets a number. If the same file is there already, nothing happens. Folders are only
+/// made inside of `around`.
+pub(crate) fn copy_new(file: &Path, around: &Path, target: &Path) -> io::Result<()> {
     if let Some(folder) = target.parent() {
-        fs::create_dir_all(folder)?;
+        make_inside(around, folder)?;
     }
+    let _alone = crate::whole::alone(file)?;
     let (stem, end) = match name(target).and_then(|name| name.rsplit_once('.')) {
         Some((stem, end)) => (stem.to_owned(), format!(".{end}")),
         None => (name(target).unwrap_or("photo").to_owned(), String::new()),
@@ -812,7 +848,9 @@ mod tests {
     fn run(paths: &[PathBuf], into: &Path, remove: bool) -> Brought {
         let how = if remove { Bring::Move } else { Bring::Copy };
         let by = (how, ImportFolders::Same);
-        let (shots, mut result) = plan(paths, into, by, &|| false, &|_| {});
+        // One test has a file there.
+        let _ = fs::create_dir_all(into);
+        let (shots, mut result) = plan(paths, into, by, &|| false, &|_| {}, &|_| false);
         shots
             .iter()
             .for_each(|shot| result.add(bring(shot, how, &[], &mut Vec::new(), &mut Vec::new())));
@@ -885,7 +923,8 @@ mod tests {
         ];
         for (folders, names) in expected {
             let by = (Bring::Copy, folders);
-            let (shots, _) = plan(&paths, &into, by, &|| false, &|_| {});
+            fs::create_dir_all(&into).unwrap();
+            let (shots, _) = plan(&paths, &into, by, &|| false, &|_| {}, &|_| false);
             let mut result = Brought::default();
             for shot in &shots {
                 result.add(bring(
@@ -962,7 +1001,14 @@ mod tests {
         write(&card.join("2.jpg"), "sand");
         write(&card.join("2.arw"), "wet sand");
         let by = (Bring::Move, ImportFolders::Same);
-        let (shots, _) = plan(std::slice::from_ref(&card), &into, by, &|| false, &|_| {});
+        let (shots, _) = plan(
+            std::slice::from_ref(&card),
+            &into,
+            by,
+            &|| false,
+            &|_| {},
+            &|_| false,
+        );
         let mut result = Brought::default();
         for shot in &shots {
             result.add(bring(
@@ -988,6 +1034,7 @@ mod tests {
         let shot = Shot {
             files: vec![old.clone()],
             directory: into.join("2019"),
+            into: into.clone(),
             sorted: None,
             stem: "Beach".into(),
             twins: Vec::new(),
@@ -1139,7 +1186,7 @@ mod tests {
         write(&into.join("desk/a.jpg"), "same");
         let gather = |paths: &[PathBuf], known: &[PathBuf]| {
             let by = (Bring::Move, ImportFolders::Same);
-            let (shots, mut result) = plan(paths, &into, by, &|| false, &|_| {});
+            let (shots, mut result) = plan(paths, &into, by, &|| false, &|_| {}, &|_| false);
             let all = shots.iter();
             all.for_each(|shot| {
                 result.add(bring(

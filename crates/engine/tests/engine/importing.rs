@@ -246,9 +246,20 @@ fn nothing_is_copied_into_a_library_whose_drive_is_away() {
     disks.plug("card", "E", "drawer");
     let desk = vec![dir.path().join("desk")];
     ui.engine.bring(desk, Bring::Move, disks.at("E/Library"));
-    ui.until("the answer", |ui| !ui.problems.is_empty());
+    ui.until("it waits", |ui| ui.paused.len() == 1);
     assert!(!disks.at("E").exists(), "it was made anew");
     assert!(dir.path().join("desk/2.jpg").exists());
+    // It goes on by itself, also under another letter.
+    disks.plug("card", "drawer", "F");
+    ui.until("it is moved", |ui| ui.brought.len() == 1);
+    assert_eq!((ui.brought[0].1.photos, ui.brought[0].1.failed), (1, 0));
+    assert!(!disks.at("E").exists() && !dir.path().join("desk/2.jpg").exists());
+    assert!(disks.at("F/Library/desk/2.jpg").exists());
+    assert!(
+        ui.paused.is_empty() && ui.problems.is_empty(),
+        "{:?}",
+        ui.problems
+    );
 }
 
 #[test]
@@ -585,15 +596,29 @@ fn copying_from_a_card_goes_on_after_a_crash() {
     drop(ui);
     assert!(!data.join("unfinished.txt").exists());
 
-    // The card was taken out: this is told, and not tried at every start.
+    // The card was taken out: this is told, and goes on once it is back.
     leave_unfinished(&data, &text);
-    fs::remove_dir_all(dir.path().join("card")).unwrap();
+    let (slot, drawer) = (dir.path().join("card"), dir.path().join("drawer"));
+    rename(&slot, &drawer);
     let mut ui = Ui::start(&data);
-    ui.until("the news", |ui| !ui.problems.is_empty());
-    assert!(ui.problems[0].contains("not there"), "{:?}", ui.problems);
-    ui.until("the end of it", |_| !data.join("unfinished.txt").exists());
-    assert!(ui.brought.is_empty());
-    ui.until_imported(5);
+    ui.until("it waits", |ui| ui.paused.len() == 1);
+    assert_eq!(ui.paused[0].away.as_ref(), Some(&card));
+    assert!(ui.brought.is_empty() && data.join("unfinished.txt").exists());
+    write_photo(&drawer.join("DCIM/new.jpg"), 9, 1);
+    rename(&drawer, &slot);
+    ui.until("the new one", |ui| !ui.brought.is_empty());
+    assert_eq!((ui.brought[0].1.photos, ui.brought[0].1.failed), (1, 0));
+    ui.until_imported(6);
+    assert!(ui.paused.is_empty() && !data.join("unfinished.txt").exists());
+
+    // Or it ends, if the user does not want it any more.
+    drop(ui);
+    leave_unfinished(&data, &text);
+    rename(&slot, &drawer);
+    let mut ui = Ui::start(&data);
+    ui.until("it waits again", |ui| ui.paused.len() == 1);
+    ui.engine.drop_paused(ui.paused[0].id);
+    ui.until("the end of it", |ui| ui.paused.is_empty());
     drop(ui);
     assert!(!data.join("unfinished.txt").exists());
 }
@@ -629,7 +654,7 @@ fn closing_in_the_middle_loses_nothing() {
 }
 
 #[test]
-fn an_import_without_its_target_does_not_go_on() {
+fn an_import_waits_for_its_target() {
     let dir = tempfile::tempdir().unwrap();
     let (data, card) = (dir.path().join("data"), dir.path().join("card"));
     write_photo(&card.join("a.jpg"), 1, 1);
@@ -638,9 +663,12 @@ fn an_import_without_its_target_does_not_go_on() {
     let text = format!("move 1\ninto {}\nfrom {}\n", into.display(), card.display());
     leave_unfinished(&data, &text);
     let mut ui = Ui::start(&data);
-    ui.until("the reason", |ui| !ui.problems.is_empty());
-    assert!(ui.problems[0].contains("interrupted"), "{:?}", ui.problems);
+    ui.until("it waits", |ui| ui.paused.len() == 1);
     assert!(card.join("a.jpg").exists() && !into.exists());
+    fs::create_dir_all(&into).unwrap();
+    ui.until("the rest", |ui| !ui.brought.is_empty());
+    assert_eq!((ui.brought[0].1.photos, ui.brought[0].1.failed), (1, 0));
+    assert!(!card.join("a.jpg").exists());
 }
 
 /// The photos are held back until the engine knows what the user looks at. So this does not

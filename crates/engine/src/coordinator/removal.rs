@@ -4,13 +4,14 @@ use super::*;
 
 impl Coordinator {
     /// Brings the catalog in line with what an earlier process has moved to the recycle
-    /// bin. Moves nothing: the user is not here to be asked.
-    pub(super) fn note_removed(&mut self, files: &[Going]) -> Removed {
+    /// bin. Moves nothing: the user is not here to be asked. Also gives those that are left.
+    pub(super) fn note_removed(&mut self, files: &[Going]) -> (Removed, Vec<Going>) {
         let snapshot = self.catalog.snapshot();
         let mut result = Removed {
             interrupted: true,
             ..Default::default()
         };
+        let mut left = Vec::new();
         for file in files {
             let Some(folder) = snapshot.folder(file.folder) else {
                 continue;
@@ -22,7 +23,12 @@ impl Coordinator {
             let empty =
                 || std::fs::read_dir(&folder.path).is_ok_and(|mut all| all.next().is_none());
             let away = folder.offline || top && empty();
-            if known.ok() != Some(path.clone()) || away || !was_moved(&path) {
+            if known.ok() != Some(path.clone()) {
+                continue;
+            }
+            if away || !was_moved(&path) {
+                // Without its contents, nobody can tell whether it is still the same file.
+                left.extend(file.content.is_some().then(|| file.clone()));
                 continue;
             }
             let photos = &snapshot.photos;
@@ -44,7 +50,7 @@ impl Coordinator {
         if let Err(error) = self.catalog.hand_over(Vec::new()).wait() {
             self.unsaved(error);
         }
-        result
+        (result, left)
     }
 
     /// A file is in the recycle bin. Another one is shown in its place.
@@ -74,6 +80,9 @@ impl Coordinator {
                     steps: None,
                     left: all,
                     all,
+                    identical,
+                    rest: Vec::new(),
+                    away: Vec::new(),
                     result: Removed::default(),
                     about: AboutPhotos::default(),
                 })
@@ -91,6 +100,7 @@ impl Coordinator {
         };
         (removing.left, removing.all) = (steps.len(), steps.len());
         removing.result.skipped = refused;
+        let identical = removing.identical;
         if steps.is_empty() || removing.result.stopped {
             return self.finish_removing(None);
         }
@@ -100,8 +110,14 @@ impl Coordinator {
             shown: step.shown,
             folder: step.folder,
             path: step.record.path.clone(),
+            content: step.pairs.first().map(|pair| pair.gone.content),
         });
-        let id = self.unfinished.add(Asked::Remove(going.collect()));
+        let task = Asked::Remove(going.collect(), identical);
+        let id = self.unfinished.add(task);
+        self.submit_removal(steps, id);
+    }
+
+    fn submit_removal(&mut self, steps: Vec<Step>, id: u32) {
         let steps = Arc::new(steps);
         let work = Work::Remove(steps.clone());
         let submitted = self.headers.submit(Task::new(Priority::Import, work));
@@ -113,6 +129,15 @@ impl Coordinator {
             Ok(ticket) => removing.ticket = ticket,
             Err(_) => self.finish_removing(Some("Too much is waiting".into())),
         }
+    }
+
+    /// The disk of the rest is back. Each file is compared with the one that stays once more.
+    pub(super) fn go_on_removing(&mut self, mut removing: Removing) {
+        let rest = std::mem::take(&mut removing.rest);
+        let id = removing.steps.as_ref().map_or(0, |(_, id)| *id);
+        removing.left = rest.len();
+        self.removing = Some(removing);
+        self.submit_removal(rest, id);
     }
 
     /// The files that stay get the groups, keywords, stars and so on of those that go. The
@@ -192,7 +217,7 @@ impl Coordinator {
         }
     }
 
-    pub(super) fn removed(&mut self, index: usize, moved: Moved) {
+    pub(super) fn removed(&mut self, index: usize, moved: Moved, later: bool) {
         let Some(removing) = &mut self.removing else {
             return;
         };
@@ -201,6 +226,9 @@ impl Coordinator {
         };
         let step = steps[index].clone();
         removing.left = steps.len() - index - 1;
+        if later {
+            return removing.rest.push(step);
+        }
         removing.result.files += moved.files;
         removing.result.bytes += moved.bytes;
         if let Some(Refusal::Skip(why)) = moved.refusal {
@@ -215,9 +243,18 @@ impl Coordinator {
     }
 
     pub(super) fn finish_removing(&mut self, error: Option<String>) {
-        let Some(removing) = self.removing.take() else {
+        let Some(mut removing) = self.removing.take() else {
             return;
         };
+        let waits = error.is_none() && !removing.result.stopped;
+        if let (Some((_, id)), true) = (&removing.steps, waits && !removing.rest.is_empty()) {
+            let (id, away) = (*id, std::mem::take(&mut removing.away));
+            return self.pause(id, away, paused::Held::Remove(removing));
+        }
+        self.finish_removal(removing, error);
+    }
+
+    pub(super) fn finish_removal(&mut self, removing: Removing, error: Option<String>) {
         let mut result = removing.result;
         let mut about = removing.about;
         // One can have had several copies.

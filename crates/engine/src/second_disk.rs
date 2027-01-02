@@ -6,9 +6,10 @@
 //! in the middle.
 
 use crate::bring::{companions, copy_new};
+use crate::reach::Reach;
 use memories_catalog::{FileRecord, Folder};
 use memories_core::PhotoId;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
@@ -146,6 +147,14 @@ struct Disk {
     samples: RefCell<HashMap<PathBuf, Option<[u8; 32]>>>,
 }
 
+impl Copied {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.files += other.files;
+        self.failed += other.failed;
+        self.error = self.error.take().or(other.error);
+    }
+}
+
 impl Disk {
     fn has(&self, file: &Path, size: u64, modified: i64) -> bool {
         let Some(all) = self.by_size.get(&size) else {
@@ -251,53 +260,63 @@ pub(crate) fn check(
 }
 
 /// Copies files to where they belong below `folder`, with what other programs keep beside
-/// them. Each copy is compared with its original.
+/// them. Each copy is compared with its original. Also gives what is left because a disk is
+/// away.
 pub(crate) fn copy(
     folder: &Path,
     files: &[Alone],
+    reach: &Reach,
     stop: &dyn Fn() -> bool,
     tell: &dyn Fn([usize; 2]),
-) -> Copied {
+) -> (Copied, Vec<Alone>) {
     let mut out = Copied::default();
-    let mut told: Option<Instant> = None;
-    for (i, own) in files.iter().enumerate() {
-        if stop() {
-            break;
-        }
+    let (mut files_done, mut told) = (0, None::<Instant>);
+    let copy = |i, own: &Alone| {
         if told.is_none_or(|told| told.elapsed() >= OFTEN) {
             told = Some(Instant::now());
             tell([i, files.len()]);
         }
         let to = folder.join(&own.to);
-        let copied = copy_new(&own.file, &to).and_then(|()| {
-            for beside in companions(&own.file) {
-                copy_new(
-                    &beside,
-                    &to.with_file_name(beside.file_name().unwrap_or_default()),
-                )?;
-            }
-            Ok(())
-        });
-        match copied {
-            Ok(()) => out.files += 1,
-            Err(error) => {
-                out.failed += 1;
-                let text = format!("{}: {error}", own.file.display());
-                out.error.get_or_insert(text);
-                // None of the others would fit, or the disk is gone.
-                if error.kind() == ErrorKind::StorageFull || !folder.is_dir() {
-                    out.failed = files.len() - out.files;
-                    break;
-                }
-            }
+        copy_new(&own.file, folder, &to)?;
+        for beside in companions(&own.file) {
+            let name = beside.file_name().unwrap_or_default();
+            copy_new(&beside, folder, &to.with_file_name(name))?;
         }
+        files_done += 1;
+        Ok(())
+    };
+    // None of the others would fit.
+    let full = Cell::new(false);
+    let failed = |own: &Alone, error: io::Error| {
+        full.set(error.kind() == ErrorKind::StorageFull);
+        out.failed += 1;
+        let text = format!("{}: {error}", own.file.display());
+        out.error.get_or_insert(text);
+    };
+    let mut rest = reach.each(
+        files,
+        |own| &own.file,
+        &|| stop() || full.get(),
+        copy,
+        failed,
+    );
+    out.files = files_done;
+    if full.get() {
+        out.failed += std::mem::take(&mut rest).len();
     }
-    out
+    (out, rest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::volumes::ListVolumes;
+
+    fn copy_all(disk: &Path, files: &[Alone]) -> Copied {
+        let volumes: ListVolumes = Arc::new(Vec::new);
+        let reach = Reach::new(&volumes, Vec::new());
+        copy(disk, files, &reach, &|| false, &|_| {}).0
+    }
     use memories_catalog::RawFile;
     use memories_core::FolderId;
 
@@ -373,7 +392,7 @@ mod tests {
         let wanted = ["Photos/2026/b.arw", "Photos/c.jpg"].map(PathBuf::from);
         assert_eq!(to, wanted);
 
-        let copied = copy(&disk, &found.files, &|| false, &|_| {});
+        let copied = copy_all(&disk, &found.files);
         assert_eq!((copied.files, copied.failed), (2, 0), "{copied:?}");
         let text = |path: &str| fs::read_to_string(disk.join(path)).unwrap();
         assert_eq!(text("Photos/2026/b.arw"), "second raw");
@@ -382,7 +401,7 @@ mod tests {
         assert_eq!(text("Photos/c_2.jpg"), "three");
         assert!(look().alone.is_empty());
         // What is there already is not copied once more.
-        copy(&disk, &found.files, &|| false, &|_| {});
+        copy_all(&disk, &found.files);
         assert!(!disk.join("Photos/c_3.jpg").exists());
     }
 

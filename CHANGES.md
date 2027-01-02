@@ -12,6 +12,8 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- If a disk leaves during an import, move, export, copy or removal, the task waits. It continues when the disk returns.
+- After a restart, unfinished tasks continue. Tasks that change or remove your files ask you first.
 - If the program closes two times at the same file, it leaves that file out and tells you its name.
 - If a part of the program fails, it continues or starts again by itself.
 - If the disk of the library is full, work waits. It continues by itself when there is space.

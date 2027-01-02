@@ -40,6 +40,7 @@ The user wants to "minimize the chances of something actually going" wrong, syst
 
 ## Failures and damaged libraries, 2027-01-01
 On the branch `next`; how it works is in `architecture.md`, "Failures" and "A damaged library".
+- **Not tried:** pulling out a real disk during an import, a move, an export, a copy to a second disk or a removal. The tests rename the folder that stands for the disk. Notes: an import that was interrupted can show as two imports, and after a restart, writing dates or `.xmp` files and removing duplicates need one click.
 - **Not tried:** a real crash in a decoder of Windows, macOS or Android, a disk that is really pulled out for less than six seconds, and the system ending the app on a phone. The tests leave what such an end leaves.
 - A forced end by the user (task manager) counts as an end. Two of them at the same large file leave it out until "Refresh library".
 
@@ -108,7 +109,7 @@ All work is in `main` on GitHub, last pushed commit `5045c7f`. v0.3.4 is release
 - **Tests:** 48 were removed that repeated a text, a color or a curve, or what another test checks. Still to be looked at one by one: most of the long ones in `ui/tests/viewer` and `engine/tests/engine`.
 
 **Asked for and not done:**
-- "All of the background tasks that are long running should be resumable through the same mechanism." Imports, exports and removals resume through `unfinished`; recognition and the other passes start over from the first photo and skip what is done. Looked at on 2026-12-29: no finished photo is computed again, because each pass saves its result for each photo and asks only for photos without one. Only the walk through the list repeats. An import from a camera or card was forgotten after a crash, because its word was not read back from `unfinished.txt`; it goes on now, and a source that is gone is told.
+- "All of the background tasks that are long running should be resumable through the same mechanism." Everything that copies, writes or removes files resumes through `unfinished`; recognition and the other passes start over from the first photo and skip what is done. Looked at on 2026-12-29: no finished photo is computed again, because each pass saves its result for each photo and asks only for photos without one. Only the walk through the list repeats. An import from a camera or card was forgotten after a crash, because its word was not read back from `unfinished.txt`; it goes on now, and a source that is gone is told.
 - Android: copying a photo or its JPEG, sharing, export, restoring from a file, a second library, updating from inside the app (the list under "Android" below).
 
 **Waiting for the user to try or say:**

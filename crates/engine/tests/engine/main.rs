@@ -109,6 +109,10 @@ struct Ui {
     brought: Vec<(Bring, Brought)>,
     exported: Vec<memories_engine::Exported>,
     resumed: Vec<[usize; 2]>,
+    /// Large tasks that wait now.
+    paused: Vec<memories_engine::Pause>,
+    warnings: Vec<String>,
+    copied: Vec<memories_engine::Copied>,
     importer: Vec<String>,
     history: [Option<String>; 2],
     steps: Vec<String>,
@@ -194,6 +198,9 @@ impl Ui {
             look_model: Vec::new(),
             examples: Vec::new(),
             resumed: Vec::new(),
+            paused: Vec::new(),
+            warnings: Vec::new(),
+            copied: Vec::new(),
             importer: Vec::new(),
             history: Default::default(),
             steps: Vec::new(),
@@ -252,6 +259,10 @@ impl Ui {
                     Event::MergesRefused(why) => self.problems.push(why),
                     Event::Update(_) => {}
                     Event::SideFiles(done) => self.side_files.push(done),
+                    Event::Paused(all) => self.paused = all,
+                    Event::SecondDisk(memories_engine::SecondDisk::Copied(done)) => {
+                        self.copied.push(done)
+                    }
                     Event::SideFilesKept(_)
                     | Event::SecondDisk(_)
                     | Event::BestShot(_)
@@ -302,9 +313,11 @@ impl Ui {
                     Event::Backups(all, _) => self.backups = all,
                     Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
                     Event::Progress(progress) => self.progress = progress,
-                    Event::Problem(message) | Event::Warning(message) | Event::Fatal(message) => {
-                        self.problems.push(message)
+                    Event::Warning(message) => {
+                        self.warnings.push(message.clone());
+                        self.problems.push(message);
                     }
+                    Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
                     Event::Done(number) => self.done = number,
                     Event::Stopped => panic!("the engine has ended"),
                     Event::LibraryDamaged(way) => self.ways_back.push(way),

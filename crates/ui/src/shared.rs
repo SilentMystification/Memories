@@ -1331,6 +1331,7 @@ impl Shared {
                     self.notices.library_damaged();
                     self.absence = Some(Absence::Damaged(way, visible));
                 }
+                Event::Paused(all) => self.notices.paused(&all),
                 Event::NoRoom(disk) => self.notices.no_room(disk.as_ref()),
                 Event::Careful(careful) => self.notices.careful(careful),
                 Event::LeftOut(files) => self.notices.left_out(&files),

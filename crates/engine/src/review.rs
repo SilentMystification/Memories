@@ -100,7 +100,7 @@ pub struct RawCopy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Removal {
     pub photo: PhotoId,
-    content: u128,
+    pub(crate) content: u128,
 }
 
 /// A file as the catalog knows it.

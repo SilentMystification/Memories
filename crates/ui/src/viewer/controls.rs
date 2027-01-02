@@ -970,6 +970,15 @@ impl Viewer {
             pressed = None;
             self.go_on_with_update(shared);
         }
+        if let Some(Offer::GoOn(task)) = pressed {
+            shared.engine.go_on(task);
+        }
+        if let Some(Offer::Stop(task)) = pressed {
+            shared.engine.drop_paused(task);
+        }
+        if let Some(Offer::GoOn(_) | Offer::Stop(_)) = pressed {
+            pressed = None;
+        }
         if let Some(Offer::Again) = pressed {
             pressed = None;
             shared.engine.try_again();

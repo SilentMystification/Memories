@@ -103,6 +103,14 @@ pub(crate) struct Fetched {
     /// The device is there. Otherwise what has arrived waits until it is back, because only
     /// then it can be noted as copied.
     pub connected: bool,
+    /// It was taken away, so the rest waits for it.
+    pub gone: bool,
+}
+
+/// Whether the phone is there from which photos wait in this folder.
+pub(crate) fn is_connected(data: &Path, phones: &dyn Phones, folder: &Path) -> bool {
+    let mut all = phones.list().into_iter();
+    all.any(|phone| folder.starts_with(stage(data, &phone.id)))
 }
 
 /// What is still to be copied from the device with this place. Asking a phone for all of its
@@ -190,6 +198,7 @@ pub(crate) fn fetch(
     let mut out = Fetched::default();
     let Some(phone) = find() else {
         (out.stopped, out.error) = (true, Some("the phone is not connected".into()));
+        out.gone = true;
         return out;
     };
     let id = &phone.id;
@@ -203,6 +212,7 @@ pub(crate) fn fetch(
             }
             Err(error) => {
                 (out.stopped, out.error) = (true, Some(error));
+                out.gone = find().is_none();
                 return out;
             }
         },
@@ -235,6 +245,7 @@ pub(crate) fn fetch(
         (out.stopped, out.error) = (true, Some(error));
     }
     out.connected = find().is_some();
+    out.gone = !out.connected;
     out.stopped |= !out.connected;
     if !out.stopped && !later.is_empty() && go_on() {
         out.rest = later.len();

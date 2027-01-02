@@ -213,11 +213,13 @@ impl Coordinator {
                 }
             }
             let next = self.gone.values().map(|gone| gone.until).min();
-            self.drives_at = match snapshot.folders.iter().any(|folder| folder.offline) {
+            self.drives_at = match self.waits_for_disks()
+                || snapshot.folders.iter().any(|folder| folder.offline)
+            {
                 true => now + interval,
                 false => next.unwrap_or(now).max(now + interval),
             };
-            let work = Work::Drives(due);
+            let work = Work::Drives(due, self.needed());
             self.looking_for_drives = self.submit(work, Priority::Maintenance, 0).is_some();
             self.looks_due[1] &= !self.looking_for_drives;
         }
@@ -538,7 +540,9 @@ impl Coordinator {
                 return;
             };
             request.paths.clone_from(&paths);
-            let work = Work::Plan(paths, (how, self.preferences.folders), into, request.before);
+            let by = (how, self.preferences.folders);
+            let needs = self.unfinished.places(request.id);
+            let work = Work::Plan(paths, by, into, request.before, needs);
             let task = Task::new(Priority::Import, work);
             if self.headers.submit(task).is_ok() {
                 self.planning = Some(request);
@@ -550,7 +554,8 @@ impl Coordinator {
         while bringing.jobs < PARALLEL_COPIES && !bringing.waiting.is_empty() {
             let count = bringing.waiting.len().min(SHOTS_IN_JOB);
             let shots = bringing.waiting.drain(..count).collect();
-            let work = Work::Bring(shots, bringing.how, bringing.into.clone());
+            let needs = self.unfinished.places(bringing.request.id);
+            let work = Work::Bring(shots, bringing.how, bringing.into.clone(), needs);
             let task = Task::new(Priority::Import, work);
             if self.headers.submit(task).is_err() {
                 return;
@@ -560,62 +565,109 @@ impl Coordinator {
         if bringing.jobs > 0 {
             return;
         }
-        let Some(done) = self.bringing.take() else {
+        let Some(mut done) = self.bringing.take() else {
             return;
         };
+        if !done.away.is_empty() {
+            return self.pause_bringing(done);
+        }
+        let request = Asking {
+            so_far: done.result,
+            places: done.places,
+            all: done.photos,
+            ..done.request
+        };
         if done.rest > 0 {
-            let request = Asking {
-                paths: Vec::new(),
-                so_far: done.result,
-                places: done.places,
-                all: done.photos,
-                ..done.request
-            };
-            let next = (done.request.paths, done.how, done.into, request);
-            self.to_bring.push_front(next);
+            let mut request = request;
+            let paths = std::mem::take(&mut request.paths);
+            done.waiting.clear();
+            self.to_bring
+                .push_front((paths, done.how, done.into, request));
             return self.schedule_bringing();
         }
-        let Asking { id, before, .. } = done.request;
+        self.finish_bringing(done.how, done.into, request);
+        if !self.to_bring.is_empty() {
+            self.schedule_bringing();
+        }
+    }
+
+    /// The rest is planned anew when the disk is back, as after a crash: what was copied or
+    /// moved meanwhile is recognized.
+    fn pause_bringing(&mut self, done: Bringing) {
+        let all = done.result.photos + done.result.known + done.result.failed;
+        let target = done.away.iter().any(|need| need.target);
+        let mut request = done.request;
+        let mut paths = std::mem::take(&mut request.paths);
+        if !target {
+            // The others are done.
+            paths.retain(|path| done.away.iter().any(|need| need.path == *path));
+        }
+        let task = Asked::Bring(paths.clone(), done.how, done.into.clone());
+        self.unfinished.change(request.id, task);
+        request.seen.extend(done.places.iter().cloned());
+        request.left = done.photos.saturating_sub(all);
+        request.before = Some(std::process::id());
+        (request.so_far, request.places) = (done.result, done.places);
+        // They are looked at again.
+        request.so_far.others = 0;
+        if !target && request.so_far.photos > 0 {
+            self.show_what_came(done.how, done.into.clone());
+        }
+        // Without the target, the sources say nothing yet.
+        let away = done.away.into_iter().filter(|need| !target || need.target);
+        let held = paused::Held::Bring(paths, done.how, done.into, request.clone());
+        self.pause(request.id, away.collect(), held);
+    }
+
+    fn show_what_came(&mut self, how: Bring, into: PathBuf) {
+        let came = match how {
+            Bring::Copy | Bring::Camera => Came::Copied,
+            _ => Came::Moved,
+        };
+        self.add(into, None, came);
+        // The places they came from have changed as well.
+        if how.removes() {
+            for folder in self.catalog.snapshot().folders.iter() {
+                self.scan_at.insert(folder.id, Instant::now());
+            }
+        }
+    }
+
+    /// Nothing more of it comes.
+    pub(super) fn finish_bringing(&mut self, how: Bring, into: PathBuf, request: Asking) {
+        let Asking {
+            id,
+            before,
+            so_far: result,
+            places,
+            ..
+        } = request;
         let again = before.is_some();
-        let nothing = done.result == Brought::default();
+        let nothing = result == Brought::default();
         // It may have stopped after the last photo and before this.
-        if done.how != Bring::Reference
-            && (done.result.photos + done.result.known > 0 || again && done.into.is_dir())
-        {
-            let came = match done.how {
-                Bring::Copy | Bring::Camera => Came::Copied,
-                _ => Came::Moved,
-            };
-            self.add(done.into, None, came);
-            // The places they came from have changed as well.
-            if done.how == Bring::Gather {
+        if how != Bring::Reference && (result.photos + result.known > 0 || again && into.is_dir()) {
+            self.show_what_came(how, into);
+            if how == Bring::Gather {
                 let folders = &self.catalog.snapshot().folders;
                 self.emptied = folders.iter().map(|folder| folder.id).collect();
             }
-            if done.how.removes() {
-                for folder in self.catalog.snapshot().folders.iter() {
-                    self.scan_at.insert(folder.id, Instant::now());
-                }
-            }
         }
         self.unfinished.done(id);
-        let news = done.how != Bring::Reference && !(again && nothing);
-        if news || done.result.failed > 0 {
-            self.tell_about_files(Event::Brought(done.how, done.result), done.places);
-        }
-        if !self.to_bring.is_empty() {
-            self.schedule_bringing();
+        let news = how != Bring::Reference && !(again && nothing);
+        if news || result.failed > 0 {
+            self.tell_about_files(Event::Brought(how, result), places);
         }
     }
 
     /// One request after the other, a few photos at a time.
     pub(super) fn schedule_export(&mut self) {
         while let Some(running) = self.exporting.front_mut() {
+            let needs = self.unfinished.places(running.id);
             while running.running.len() < PARALLEL_EXPORTS {
                 let Some(photo) = running.waiting.pop_front() else {
                     break;
                 };
-                let work = Work::Export(photo, running.how.clone());
+                let work = Work::Export(photo, running.how.clone(), needs.clone());
                 let task = Task::new(Priority::Import, work);
                 if self.headers.submit(task).is_err() {
                     running.waiting.push_front(photo);
@@ -626,17 +678,31 @@ impl Coordinator {
             if !running.running.is_empty() {
                 if self.left_told.elapsed() >= LEFT_INTERVAL {
                     let left = running.running.iter().chain(&running.waiting);
+                    let left = left.chain(&running.rest);
                     self.unfinished.left(running.id, left.copied().collect());
                     self.left_told = Instant::now();
                 }
                 return;
             }
-            if let Some(done) = self.exporting.pop_front() {
-                self.unfinished.done(done.id);
-                let event = Event::Exported(done.how.format, done.result);
-                self.tell_about(event, done.about.done, done.about.failed);
+            let Some(mut done) = self.exporting.pop_front() else {
+                return;
+            };
+            if done.rest.is_empty() {
+                self.finish_export(done);
+                continue;
             }
+            done.waiting = std::mem::take(&mut done.rest);
+            let left = done.waiting.iter().copied().collect();
+            self.unfinished.left(done.id, left);
+            let away = std::mem::take(&mut done.away);
+            self.pause(done.id, away, paused::Held::Export(done));
         }
+    }
+
+    pub(super) fn finish_export(&mut self, done: Exporting) {
+        self.unfinished.done(done.id);
+        let event = Event::Exported(done.how.format, done.result);
+        self.tell_about(event, done.about.done, done.about.failed);
     }
 
     /// Looks for copies of the same picture.
