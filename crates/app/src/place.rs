@@ -2,6 +2,7 @@
 //! thumbnails. Usually in the folder that the system has for data of applications. If
 //! it is somewhere else, a file in that folder says where.
 
+use memories_faults::whole;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -102,6 +103,8 @@ pub struct Held {
 }
 
 impl Held {
+    // Only a sign for others that it is in use, which is written again and again.
+    #[allow(clippy::disallowed_methods)]
     fn new(file: Option<File>, note: PathBuf, holder: String) -> Self {
         let _ = fs::write(&note, &holder);
         let (stop, stopped) = channel::<()>();
@@ -148,14 +151,11 @@ pub fn find(usual: &Path) -> Place {
     }
 }
 
-/// Finds it there the next time. Written beside and renamed, so that it is never half
-/// written.
+/// Finds it there the next time.
 pub fn remember(usual: &Path, folder: &Path) -> io::Result<()> {
     let text = folder.to_str().ok_or(io::ErrorKind::InvalidFilename)?;
     fs::create_dir_all(usual)?;
-    let new = usual.join("library.new");
-    fs::write(&new, text)?;
-    fs::rename(new, usual.join(NOTE))
+    whole::replace(&usual.join(NOTE), text.as_bytes())
 }
 
 /// The libraries that were opened lately and are still there.
@@ -173,9 +173,7 @@ pub fn note_recent(usual: &Path, folder: &Path) -> io::Result<()> {
     let all: Vec<&str> = std::iter::once(text).chain(others).collect();
     let all = all[..all.len().min(RECENT_KEPT)].join("\n");
     fs::create_dir_all(usual)?;
-    let new = usual.join("recent-libraries.new");
-    fs::write(&new, all)?;
-    fs::rename(new, usual.join(RECENT))
+    whole::replace(&usual.join(RECENT), all.as_bytes())
 }
 
 /// The folder for the library after the user has picked one: the same if it holds one
@@ -225,7 +223,7 @@ pub fn copy(from: &Path, to: &Path, progress: &mut dyn FnMut(f64)) -> io::Result
         if copied != old.metadata()?.len() {
             return Err(io::Error::other("a file changed while it was copied"));
         }
-        fs::rename(part, new)?;
+        whole::rename(&part, &new)?;
         done += copied;
         progress(done as f64 / all.max(1) as f64);
     }

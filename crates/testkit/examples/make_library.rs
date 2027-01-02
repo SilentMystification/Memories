@@ -2,6 +2,8 @@
 //!
 //! cargo run --release -p memories-testkit --example make_library -- DIR COUNT
 
+#![allow(clippy::disallowed_methods)]
+
 use memories_testkit::catalog::synthetic_catalog;
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};

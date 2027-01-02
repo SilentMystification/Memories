@@ -60,6 +60,15 @@ pub(crate) fn is_staged(data: &Path, file: &Path) -> bool {
     file.starts_with(data.join(STAGE))
 }
 
+/// The same by its form, for those who do not know where the library is.
+pub(crate) fn is_stage(folder: &Path) -> bool {
+    let name = |path: Option<&Path>| Some(path?.file_name()?.to_str()?.to_owned());
+    let device = folder.parent();
+    name(Some(folder)).is_some_and(|name| name == "DCIM")
+        && name(device).is_some_and(|n| n.len() == 24 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        && name(device.and_then(Path::parent)).is_some_and(|name| name == STAGE)
+}
+
 fn nanos(item: &Item) -> i64 {
     item.modified.max(0).saturating_mul(1_000_000_000)
 }
@@ -93,7 +102,7 @@ pub(crate) fn count_new(
 /// What one call of [`fetch`] has done.
 #[derive(Debug, Default)]
 pub(crate) struct Fetched {
-    /// Files that are still to be copied by the next calls.
+    /// Files that are still to be copied by the next calls, or when the device is back.
     pub rest: usize,
     /// Files that the device did not give. The others were copied all the same.
     pub failed: usize,
@@ -103,14 +112,15 @@ pub(crate) struct Fetched {
     /// The device is there. Otherwise what has arrived waits until it is back, because only
     /// then it can be noted as copied.
     pub connected: bool,
-    /// It was taken away, so the rest waits for it.
+    /// It was taken away or locked, so the rest waits for it.
     pub gone: bool,
 }
 
-/// Whether the phone is there from which photos wait in this folder.
-pub(crate) fn is_connected(data: &Path, phones: &dyn Phones, folder: &Path) -> bool {
+/// Whether the phone from which photos wait in this folder is there, and not locked.
+pub(crate) fn is_ready(data: &Path, phones: &dyn Phones, folder: &Path) -> bool {
     let mut all = phones.list().into_iter();
-    all.any(|phone| folder.starts_with(stage(data, &phone.id)))
+    let phone = all.find(|phone| folder.starts_with(stage(data, &phone.id)));
+    phone.is_some_and(|phone| phones.shows_photos(&phone.id))
 }
 
 /// What is still to be copied from the device with this place. Asking a phone for all of its
@@ -205,6 +215,12 @@ pub(crate) fn fetch(
     let mut items = match before {
         Some((_, items)) => items,
         None => match phones.files(id, go_on) {
+            // Locked, and not without photos. What has arrived stays until it can be compared.
+            Ok(items) if items.is_empty() && !phones.shows_photos(id) => {
+                (out.stopped, out.error) = (true, Some("the phone is locked".into()));
+                out.gone = true;
+                return out;
+            }
             Ok(items) => {
                 let mut items = new_ones(data, id, items);
                 items.sort_by_cached_key(|item| shot(&item.path));
@@ -212,7 +228,7 @@ pub(crate) fn fetch(
             }
             Err(error) => {
                 (out.stopped, out.error) = (true, Some(error));
-                out.gone = find().is_none();
+                out.gone = go_on() && !phones.shows_photos(id);
                 return out;
             }
         },
@@ -224,28 +240,62 @@ pub(crate) fn fetch(
         return out;
     }
     let later = items.split_off(next_batch(&items));
+    let batch = items.len();
     items.retain(|item| !is_here(&place(&to, item), item));
-    let mut in_a_row = 0;
-    let result = phones.fetch(id, &items, &mut |item, contents| {
-        match keep(&to, item, contents, go_on) {
-            Ok(()) => in_a_row = 0,
-            Err(_) if !go_on() => return false,
-            Err(error) => {
-                in_a_row += 1;
-                out.failed += 1;
-                let error = format!("{}: {error}", item.path);
-                out.error.get_or_insert(error);
+    let missing = items.len();
+    let mut arrived = 0;
+    // A connection that broke does not come back, even if the phone does. So the second time
+    // is with a new one.
+    for last in [false, true] {
+        let (mut given, mut in_a_row) = (0, 0);
+        let result = phones.fetch(id, &items, &mut |item, contents| {
+            given += 1;
+            match keep(&to, item, contents, go_on) {
+                Ok(()) => {
+                    arrived += 1;
+                    in_a_row = 0;
+                }
+                Err(_) if !go_on() => return false,
+                Err(error) => {
+                    in_a_row += 1;
+                    out.failed += 1;
+                    let error = format!("{}: {error}", item.path);
+                    out.error.get_or_insert(error);
+                }
             }
+            // Then it is not the file.
+            in_a_row < MOST_FAILURES && go_on()
+        });
+        if !go_on() || result.is_ok() && in_a_row == 0 {
+            break;
         }
-        // Then it is not the file.
-        out.stopped = in_a_row >= MOST_FAILURES;
-        !out.stopped && go_on()
-    });
-    if let Err(error) = result {
-        (out.stopped, out.error) = (true, Some(error));
+        out.gone = !phones.shows_photos(id);
+        if last && !out.gone {
+            out.stopped = result.is_err() || in_a_row >= MOST_FAILURES;
+            if let Err(error) = result {
+                out.error = Some(error);
+            }
+            break;
+        }
+        // These are asked for again, so nothing is known about them yet.
+        out.failed -= in_a_row;
+        if out.failed == 0 {
+            out.error = None;
+        }
+        if out.gone {
+            break;
+        }
+        items.drain(..given - in_a_row);
     }
     out.connected = find().is_some();
-    out.gone = !out.connected;
+    out.gone |= !out.connected && go_on();
+    if out.gone {
+        out.stopped = true;
+        out.error.get_or_insert("the phone was taken away".into());
+        // What has arrived is imported now only if it can be noted.
+        let here = batch - missing + arrived;
+        out.rest = batch + later.len() - if out.connected { here } else { 0 };
+    }
     out.stopped |= !out.connected;
     if !out.stopped && !later.is_empty() && go_on() {
         out.rest = later.len();
@@ -321,6 +371,9 @@ mod tests {
         given: AtomicUsize,
         listed: AtomicUsize,
         gone: AtomicBool,
+        locked: AtomicBool,
+        /// The cable is loose: once, all files fail from this one on, until it is opened again.
+        loose: AtomicUsize,
     }
 
     impl Pretend {
@@ -338,6 +391,8 @@ mod tests {
                 given: AtomicUsize::new(0),
                 listed: AtomicUsize::new(0),
                 gone: AtomicBool::new(false),
+                locked: AtomicBool::new(false),
+                loose: AtomicUsize::new(usize::MAX),
             }
         }
 
@@ -360,7 +415,14 @@ mod tests {
             there.then_some(phone).into_iter().collect()
         }
 
+        fn shows_photos(&self, _: &str) -> bool {
+            !self.gone.load(SeqCst) && !self.locked.load(SeqCst)
+        }
+
         fn files(&self, _: &str, _: &dyn Fn() -> bool) -> Result<Vec<Item>, String> {
+            if self.locked.load(SeqCst) {
+                return Ok(Vec::new());
+            }
             self.listed.fetch_add(1, SeqCst);
             Ok(self.items.clone())
         }
@@ -371,7 +433,16 @@ mod tests {
             items: &[Item],
             take: &mut dyn FnMut(&Item, &mut dyn Read) -> bool,
         ) -> Result<(), String> {
+            let mut broke = false;
             for item in items {
+                broke |= self.given.load(SeqCst) == self.loose.load(SeqCst);
+                if broke {
+                    self.loose.store(usize::MAX, SeqCst);
+                    if !take(item, &mut &b""[..]) {
+                        break;
+                    }
+                    continue;
+                }
                 if self.given.load(SeqCst) == self.lasts {
                     self.gone.store(true, SeqCst);
                     return Err("it was unplugged".into());
@@ -456,7 +527,8 @@ mod tests {
         phone.given.store(0, SeqCst);
         fs::remove_dir_all(folder(data)).unwrap();
         let done = fetch(data, &phone, &folder(data), &Listed::default(), &|| true);
-        assert!(done.stopped && phone.given.load(SeqCst) == MOST_FAILURES);
+        assert!(done.stopped && phone.given.load(SeqCst) == 2 * MOST_FAILURES);
+        assert_eq!(done.failed, MOST_FAILURES, "each counts once");
     }
 
     #[test]
@@ -476,6 +548,33 @@ mod tests {
         let done = fetch(data, &phone, &folder(data), &Listed::default(), &|| true);
         assert!(!done.stopped && staged(data) == 10);
         assert_eq!(phone.given.load(SeqCst), 10);
+    }
+
+    #[test]
+    fn a_loose_cable_and_a_lock_are_not_broken_photos() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let phone = Pretend::many(20);
+        let get = || fetch(data, &phone, &folder(data), &Listed::default(), &|| true);
+        for loose in [17, 4] {
+            // Near the end, so that fewer fail than stop it, and in the middle.
+            phone.loose.store(loose, SeqCst);
+            phone.given.store(0, SeqCst);
+            let done = get();
+            assert_eq!((done.failed, done.stopped, staged(data)), (0, false, 20));
+            assert_eq!(phone.given.load(SeqCst), 20);
+            fs::remove_dir_all(folder(data)).unwrap();
+        }
+        phone.given.store(0, SeqCst);
+        get();
+        phone.locked.store(true, SeqCst);
+        let done = get();
+        assert!(done.gone && done.failed == 0);
+        assert_eq!(staged(data), 20, "what has arrived stays");
+        assert!(!is_ready(data, &phone, &folder(data)) && is_stage(&folder(data)));
+        phone.locked.store(false, SeqCst);
+        assert!(is_ready(data, &phone, &folder(data)) && !get().gone);
+        assert_eq!(phone.given.load(SeqCst), 20);
     }
 
     #[test]

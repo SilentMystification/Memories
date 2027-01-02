@@ -14,6 +14,7 @@
 
 use crate::gather::is_one_file;
 use crate::onthisday::civil;
+use crate::whole::{alone, name_copy};
 use memories_ingest::is_photo;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -129,6 +130,14 @@ pub struct Brought {
 }
 
 impl Brought {
+    /// These were copied by an earlier attempt that did not get to its end. They were found
+    /// again now, but the user has not heard of them yet: they are new.
+    pub(crate) fn were_half(&mut self, half: usize) {
+        let half = half.min(self.known);
+        self.known -= half;
+        self.photos += half;
+    }
+
     pub(crate) fn add(&mut self, other: Self) {
         self.photos += other.photos;
         self.known += other.known;
@@ -489,13 +498,15 @@ pub(crate) fn plan(
 
 /// Copies or moves the files of one shot. `known` are photos of the library folder
 /// that may be the same as one of them.
-/// `from` gets where each copied file is now and the directory that it was in.
+/// `from` gets where each copied file is now and the directory that it was in. `half` gets the
+/// files of a shot that failed after they were copied.
 pub(crate) fn bring(
     shot: &Shot,
     how: Bring,
     known: &[PathBuf],
     from: &mut Vec<(PathBuf, PathBuf)>,
     places: &mut Vec<PathBuf>,
+    half: &mut Vec<PathBuf>,
 ) -> Brought {
     let mut out = Brought::default();
     let remove = how.removes();
@@ -508,7 +519,7 @@ pub(crate) fn bring(
     let there = there.into_iter().find_map(|known| known_shot(shot, known));
     let brought = match there {
         Some(targets) => finish(shot, &targets, remove).map(|()| (false, targets)),
-        None => bring_files(shot, remove, every).inspect(|(new, targets)| {
+        None => bring_files(shot, remove, every, half).inspect(|(new, targets)| {
             if *new {
                 for (file, target) in shot.files.iter().zip(targets) {
                     let directory = file.parent().map(Path::to_path_buf);
@@ -526,7 +537,7 @@ pub(crate) fn bring(
                 if !every && is_there(twin, &targets) && finish(twin, &targets, remove).is_ok() {
                     out.known += twin.photos();
                 } else {
-                    out.add(bring(twin, how, known, from, places));
+                    out.add(bring(twin, how, known, from, places, half));
                 }
             }
         }
@@ -604,7 +615,12 @@ fn make_inside(around: &Path, folder: &Path) -> io::Result<()> {
 
 /// Returns whether anything is new, and where the files are now. With `every`, a file that is
 /// there and looks the same is another one, unless both names lead to one file on the disk.
-fn bring_files(shot: &Shot, remove: bool, every: bool) -> io::Result<(bool, Vec<PathBuf>)> {
+fn bring_files(
+    shot: &Shot,
+    remove: bool,
+    every: bool,
+    half: &mut Vec<PathBuf>,
+) -> io::Result<(bool, Vec<PathBuf>)> {
     make_inside(&shot.into, &shot.directory)?;
     let mut made: HashSet<PathBuf> = HashSet::new();
     let (mut number, mut new) = (1, false);
@@ -652,7 +668,10 @@ fn bring_files(shot: &Shot, remove: bool, every: bool) -> io::Result<(bool, Vec<
                     made.insert(target.clone());
                 }
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => lost = true,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    half.extend(made);
+                    return Err(error);
+                }
             }
         }
         if !lost {
@@ -660,7 +679,10 @@ fn bring_files(shot: &Shot, remove: bool, every: bool) -> io::Result<(bool, Vec<
         }
     };
     let targets: Vec<PathBuf> = targets;
-    finish(shot, &targets, remove)?;
+    if let Err(error) = finish(shot, &targets, remove) {
+        half.extend(made);
+        return Err(error);
+    }
     Ok((new, targets))
 }
 
@@ -695,7 +717,7 @@ pub(crate) fn copy_new(file: &Path, around: &Path, target: &Path) -> io::Result<
     if let Some(folder) = target.parent() {
         make_inside(around, folder)?;
     }
-    let _alone = crate::whole::alone(file)?;
+    let _alone = alone(file)?;
     let (stem, end) = match name(target).and_then(|name| name.rsplit_once('.')) {
         Some((stem, end)) => (stem.to_owned(), format!(".{end}")),
         None => (name(target).unwrap_or("photo").to_owned(), String::new()),
@@ -777,17 +799,6 @@ fn copy(file: &Path, part: &Path, check: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Gives a finished file its name. Never replaces another.
-pub(crate) fn name_copy(part: &Path, target: &Path) -> io::Result<()> {
-    match fs::hard_link(part, target) {
-        Ok(()) => fs::remove_file(part),
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(error),
-        // Memory cards cannot give a file two names.
-        Err(_) if target.symlink_metadata().is_ok() => Err(ErrorKind::AlreadyExists.into()),
-        Err(_) => fs::rename(part, target),
-    }
-}
-
 /// Whether both files have the same contents.
 fn same(a: &Path, b: &Path) -> io::Result<bool> {
     let (mut a, mut b) = (File::open(a)?, File::open(b)?);
@@ -851,9 +862,9 @@ mod tests {
         // One test has a file there.
         let _ = fs::create_dir_all(into);
         let (shots, mut result) = plan(paths, into, by, &|| false, &|_| {}, &|_| false);
-        shots
-            .iter()
-            .for_each(|shot| result.add(bring(shot, how, &[], &mut Vec::new(), &mut Vec::new())));
+        shots.iter().for_each(|shot| {
+            result.add(bring(shot, how, &[], &mut vec![], &mut vec![], &mut vec![]))
+        });
         result
     }
 
@@ -931,8 +942,9 @@ mod tests {
                     &shot.placed(),
                     Bring::Copy,
                     &[],
-                    &mut Vec::new(),
-                    &mut Vec::new(),
+                    &mut vec![],
+                    &mut vec![],
+                    &mut vec![],
                 ));
             }
             assert_eq!((result.photos, result.failed), (5, 0), "{folders:?}");
@@ -1015,8 +1027,9 @@ mod tests {
                 shot,
                 Bring::Move,
                 std::slice::from_ref(&old),
-                &mut Vec::new(),
-                &mut Vec::new(),
+                &mut vec![],
+                &mut vec![],
+                &mut vec![],
             ));
         }
         // The second has a RAW file that is not in the library.
@@ -1154,6 +1167,40 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_that_was_copied_by_half_is_new_once_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let (card, into) = (dir.path().join("card"), dir.path().join("into"));
+        for name in ["a.jpg", "a.arw"] {
+            write(&card.join(name), name);
+        }
+        fs::create_dir(&into).unwrap();
+        let by = (Bring::Copy, ImportFolders::Same);
+        let (shots, _) = plan(
+            std::slice::from_ref(&card),
+            &into,
+            by,
+            &|| false,
+            &|_| {},
+            &|_| false,
+        );
+        let shot = &shots[0];
+        let last = shot.files.last().unwrap();
+        let text = fs::read(last).unwrap();
+        fs::remove_file(last).unwrap();
+        let (mut places, mut half) = (Vec::new(), Vec::new());
+        let mut go = || bring(shot, Bring::Copy, &[], &mut vec![], &mut places, &mut half);
+        assert_eq!(go().failed, 1);
+        fs::write(last, text).unwrap();
+        // One file was new. If all were there, only the earlier attempt knows that they are.
+        assert_eq!(go().photos, 2);
+        let mut done = go();
+        assert_eq!((done.photos, done.known), (0, 2));
+        assert!(half.len() == 1 && places.contains(&half[0]));
+        done.were_half(2);
+        assert_eq!((done.photos, done.known, done.failed), (2, 0, 0));
+    }
+
+    #[test]
     fn copies_across_drives_are_checked_and_complete() {
         // As if a second name was not possible.
         let dir = tempfile::tempdir().unwrap();
@@ -1193,8 +1240,9 @@ mod tests {
                     shot,
                     Bring::Gather,
                     known,
-                    &mut Vec::new(),
-                    &mut Vec::new(),
+                    &mut vec![],
+                    &mut vec![],
+                    &mut vec![],
                 ))
             });
             result

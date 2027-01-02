@@ -2,7 +2,7 @@
 //! They are in a small file of our own beside the catalog, because that takes too long to open.
 
 use crate::Preferences;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
@@ -54,10 +54,7 @@ impl FirstLook {
             if new.still { "still" } else { "moving" },
             new.gpu,
         );
-        let beside = data_dir.join("look.new");
-        if let Err(error) =
-            fs::write(&beside, text).and_then(|()| fs::rename(&beside, data_dir.join(FILE)))
-        {
+        if let Err(error) = memories_faults::whole::replace(&data_dir.join(FILE), text.as_bytes()) {
             memories_log::debug!("the colors for the next start are not saved: {error}");
         }
     }

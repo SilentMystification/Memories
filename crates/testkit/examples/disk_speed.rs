@@ -7,6 +7,8 @@
 //! cold: on Linux, run as root so that this program can empty it. On Windows,
 //! opening a file for direct access empties its cache.
 
+#![allow(clippy::disallowed_methods)]
+
 use memories_testkit::Rng;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};

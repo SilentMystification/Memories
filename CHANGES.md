@@ -12,6 +12,8 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- If you disconnect or lock a phone during an import, the import waits. It continues when the phone returns unlocked.
+- Memories reads each backup in your second folder again, to make sure that it is good.
 - If a disk leaves during an import, move, export, copy or removal, the task waits. It continues when the disk returns.
 - After a restart, unfinished tasks continue. Tasks that change or remove your files ask you first.
 - If the program closes two times at the same file, it leaves that file out and tells you its name.

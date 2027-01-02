@@ -384,7 +384,9 @@ pub(crate) enum Command {
     DisksFound(u32, Vec<Need>),
     /// Some of it is done, and where the photos are now. Then what is away, so that the rest
     /// has to wait.
-    Brought(Brought, Vec<PathBuf>, Vec<Need>),
+    /// With the files that are in the library now, and those of photos that failed after a part
+    /// of them was copied.
+    Brought(Brought, [Vec<PathBuf>; 2], Vec<Need>),
     /// One photo is written, or why not. If something is away, it is written later.
     Exported(PhotoId, Result<(), String>, Vec<Need>),
     /// How one of the tasks of `work/writing.rs` went, what is left of it, and what is away.
@@ -502,9 +504,17 @@ struct Asking {
     all: usize,
     /// What was there already before a pause. It is found again, but counts once.
     seen: HashSet<PathBuf>,
+    /// Copied, but their photo failed after that. They are found again as well, and were not
+    /// counted yet.
+    half: HashSet<PathBuf>,
     /// Photos that were left at the last pause, or 0.
     left: usize,
+    /// How often in a row a phone has not answered.
+    stuck: usize,
 }
+
+/// A phone that hangs more often in a row is not asked again, because each time costs a thread.
+const MOST_STUCK: usize = 3;
 
 /// When it was asked for, the latest first, whether it is outside the window, and its
 /// rank.

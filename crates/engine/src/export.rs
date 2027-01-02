@@ -4,7 +4,7 @@
 //! - Never into a folder of the library or beside a photo: the copies would be taken for
 //!   new photos, and nothing is written beside the photos of the user.
 
-use crate::bring::name_copy;
+use crate::whole::name_copy;
 use memories_codec::encode;
 use memories_codec::image::Image;
 use std::fs::{self, File};

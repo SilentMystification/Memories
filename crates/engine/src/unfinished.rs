@@ -21,7 +21,7 @@ use memories_catalog::OnVolume;
 use memories_core::{FolderId, PhotoId};
 use memories_log::warn;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -229,12 +229,7 @@ impl Unfinished {
                 result => result,
             }
         } else {
-            let part = self.path.with_extension("part");
-            let written = File::create(&part).and_then(|mut file| {
-                file.write_all(write(&self.entries).as_bytes())?;
-                file.sync_all()
-            });
-            written.and_then(|()| fs::rename(&part, &self.path))
+            memories_faults::whole::replace(&self.path, write(&self.entries).as_bytes())
         };
         if let Err(error) = result {
             warn!("unfinished work cannot be noted: {error}");

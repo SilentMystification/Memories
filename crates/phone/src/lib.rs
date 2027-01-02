@@ -33,8 +33,13 @@ pub struct Item {
 pub trait Phones: Send + Sync {
     fn list(&self) -> Vec<Phone>;
 
+    /// Whether the device is there and lets us see its photos. A locked phone does not. Much
+    /// quicker than `files`.
+    fn shows_photos(&self, id: &str) -> bool;
+
     /// The photos and videos of one device. Empty while a phone is locked. `go_on` is asked
-    /// in between and stops the search.
+    /// in between and stops the search. Fails if the device leaves meanwhile: a part of them
+    /// is never given as all.
     fn files(&self, id: &str, go_on: &dyn Fn() -> bool) -> Result<Vec<Item>, String>;
 
     /// Hands the contents of each of them to `take`, until it returns `false`. Reading one that
@@ -52,6 +57,10 @@ struct NoPhones;
 impl Phones for NoPhones {
     fn list(&self) -> Vec<Phone> {
         Vec::new()
+    }
+
+    fn shows_photos(&self, _: &str) -> bool {
+        false
     }
 
     fn files(&self, _: &str, _: &dyn Fn() -> bool) -> Result<Vec<Item>, String> {

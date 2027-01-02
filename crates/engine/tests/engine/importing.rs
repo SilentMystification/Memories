@@ -918,10 +918,7 @@ fn the_photos_of_a_phone_are_offered_and_copied_once() {
         write_photo(&on_it.join(format!("IMG_{i}.jpg")), i, 1);
     }
     let library = dir.path().join("library");
-    let phone = Arc::new(Pretend {
-        photos: on_it.clone(),
-        there: true.into(),
-    });
+    let phone = Arc::new(Pretend::new(&on_it));
     let (sender, woken) = channel();
     let waker = Arc::new(move || {
         let _ = sender.send(());
@@ -968,7 +965,6 @@ fn the_photos_of_a_phone_are_offered_and_copied_once() {
 /// More than one batch, begun by a process that has ended.
 #[test]
 fn a_phone_goes_on_after_a_crash() {
-    use std::sync::atomic::AtomicBool;
     let dir = tempfile::tempdir().unwrap();
     let (data, on_it) = (dir.path().join("data"), dir.path().join("phone"));
     let library = dir.path().join("photos");
@@ -976,10 +972,7 @@ fn a_phone_goes_on_after_a_crash() {
     for seed in 0..205 {
         write_tiny_photo(&on_it.join(format!("IMG_{seed:04}.jpg")), seed);
     }
-    let phone = Arc::new(Pretend {
-        photos: on_it.clone(),
-        there: AtomicBool::new(true),
-    });
+    let phone = Arc::new(Pretend::new(&on_it));
     let start = || {
         let (sender, woken) = channel();
         let waker = Arc::new(move || {
@@ -1016,4 +1009,55 @@ fn a_phone_goes_on_after_a_crash() {
     assert_eq!(fs::read_dir(&on_it).unwrap().count(), 205);
     drop(ui);
     assert!(!data.join("unfinished.txt").exists());
+}
+
+/// It is pulled out in the middle, the program ends, and it comes back locked.
+#[test]
+fn a_phone_that_leaves_is_waited_for() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (data, on_it) = (dir.path().join("data"), dir.path().join("phone"));
+    let library = dir.path().join("photos");
+    fs::create_dir_all(&library).unwrap();
+    for seed in 0..12 {
+        write_tiny_photo(&on_it.join(format!("IMG_{seed:04}.jpg")), seed);
+    }
+    let phone = Arc::new(Pretend::new(&on_it));
+    let start = || {
+        let (sender, woken) = channel();
+        let waker = Arc::new(move || {
+            let _ = sender.send(());
+        });
+        let engine = Engine::with_phones(data.clone(), phone.clone(), waker);
+        Ui::with_engine(engine, woken)
+    };
+    let mut ui = start();
+    ui.engine.find_devices();
+    ui.until("the devices", |ui| ui.devices.is_some());
+    let waits = ui.devices.as_ref().unwrap()[0].0.folders[0].clone();
+    phone.lasts.store(5, SeqCst);
+    let from = vec![waits.clone()];
+    ui.engine.bring(from, Bring::Camera, library.clone());
+    ui.until("the pause", |ui| ui.paused.len() == 1);
+    assert!(ui.paused[0].phone && ui.brought.is_empty());
+    assert_eq!(ui.paused[0].left, 12);
+    drop(ui);
+
+    // Even without our own folder, which is only made while photos come.
+    fs::remove_dir_all(waits.parent().unwrap()).unwrap();
+    let mut ui = start();
+    ui.until("the pause", |ui| ui.paused.len() == 1);
+    phone.lasts.store(usize::MAX, SeqCst);
+    phone.locked.store(true, SeqCst);
+    phone.there.store(true, SeqCst);
+    ui.settle();
+    assert!(ui.paused.len() == 1 && ui.brought.is_empty());
+    phone.locked.store(false, SeqCst);
+    ui.until("all of it", |ui| ui.brought.len() == 1);
+    let result = &ui.brought[0].1;
+    let counts = (result.photos, result.known, result.failed);
+    assert_eq!(counts, (12, 0, 0), "{:?}", result.error);
+    ui.until_imported(12);
+    assert!(ui.paused.is_empty() && ui.problems.is_empty());
+    assert_eq!(fs::read_dir(&on_it).unwrap().count(), 12);
 }

@@ -1,6 +1,8 @@
 //! Decodes a file of Dolby Digital frames into raw pairs of 16 bit samples, to compare them with
 //! those of another decoder: `ac3_wav <in.ac3> <out.raw>`.
 
+#![allow(clippy::disallowed_methods)]
+
 use memories_video::ac3::{head, Decoder};
 
 fn main() -> std::io::Result<()> {

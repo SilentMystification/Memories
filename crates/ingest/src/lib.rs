@@ -1,5 +1,7 @@
 //! Finds photos and videos in a folder and reads their metadata. Opens files read-only.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 mod beside;
 mod caption;
 mod metadata;

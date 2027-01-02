@@ -23,6 +23,8 @@ pub struct Pause {
     /// What is away. `None` if it was interrupted by the end of the program, and the user has
     /// to say whether it goes on.
     pub away: Option<PathBuf>,
+    /// It is a phone, which has to be connected and unlocked.
+    pub phone: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +100,10 @@ impl Paused {
             what,
             left,
             away: self.away.first().map(|need| need.path.clone()),
+            phone: self
+                .away
+                .first()
+                .is_some_and(|n| crate::phones::is_stage(&n.path)),
         }
     }
 }

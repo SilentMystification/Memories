@@ -161,8 +161,7 @@ pub(crate) fn restore(
     let saved = if text.is_empty() {
         fs::remove_file(&list)
     } else {
-        let part = list.with_extension("part");
-        fs::write(&part, text).and_then(|()| fs::rename(&part, &list))
+        whole::write(&list, text.as_bytes(), None, true)
     };
     if let Err(error) = saved {
         memories_log::warn!("the list of old dates was not saved: {error}");

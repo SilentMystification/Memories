@@ -68,7 +68,7 @@ pub fn erase_faces(
         true => format!("{} {BACKUPS}", what.name()),
         false => what.name().to_owned(),
     };
-    let noted = fs::write(library.join(NOTE), note);
+    let noted = memories_faults::whole::replace(&library.join(NOTE), note.as_bytes());
     noted.map_err(|error| error.to_string())?;
     run(library, what, in_backups, progress)
 }

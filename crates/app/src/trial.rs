@@ -21,7 +21,7 @@ pub fn begin(library: &Path, key: &str) -> bool {
         let _ = fs::remove_file(&file);
         return false;
     }
-    if let Err(error) = fs::write(&file, key) {
+    if let Err(error) = memories_faults::whole::replace(&file, key.as_bytes()) {
         debug!("a failure of the graphics card would not be noticed: {error}");
     }
     true

@@ -4,6 +4,8 @@
 //! Adobe does not document the format. What is used here has been the same since
 //! Lightroom 4 according to those who looked: see `docs/architecture.md`.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 mod labels;
 #[doc(hidden)]
 pub mod sample;

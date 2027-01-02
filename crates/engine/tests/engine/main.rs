@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 mod changing;
 mod chaos;
 mod copies;
@@ -672,6 +673,20 @@ impl memories_engine::Looker for Colored {
 struct Pretend {
     photos: std::path::PathBuf,
     there: std::sync::atomic::AtomicBool,
+    locked: std::sync::atomic::AtomicBool,
+    /// It is taken away after so many more files.
+    lasts: std::sync::atomic::AtomicUsize,
+}
+
+impl Pretend {
+    fn new(photos: &std::path::Path) -> Self {
+        Self {
+            photos: photos.into(),
+            there: true.into(),
+            locked: false.into(),
+            lasts: usize::MAX.into(),
+        }
+    }
 }
 
 impl memories_engine::Phones for Pretend {
@@ -684,11 +699,19 @@ impl memories_engine::Phones for Pretend {
         there.then_some(phone).into_iter().collect()
     }
 
+    fn shows_photos(&self, _: &str) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.there.load(SeqCst) && !self.locked.load(SeqCst)
+    }
+
     fn files(
         &self,
         _: &str,
         _: &dyn Fn() -> bool,
     ) -> Result<Vec<memories_engine::PhoneItem>, String> {
+        if self.locked.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(Vec::new());
+        }
         let entries = fs::read_dir(&self.photos).map_err(|error| error.to_string())?;
         let item = |entry: fs::DirEntry| {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -708,7 +731,13 @@ impl memories_engine::Phones for Pretend {
         items: &[memories_engine::PhoneItem],
         take: &mut dyn FnMut(&memories_engine::PhoneItem, &mut dyn std::io::Read) -> bool,
     ) -> Result<(), String> {
+        use std::sync::atomic::Ordering::SeqCst;
         for item in items {
+            if self.lasts.load(SeqCst) == 0 {
+                self.there.store(false, SeqCst);
+                return Err("it was taken away".into());
+            }
+            self.lasts.fetch_sub(1, SeqCst);
             let mut file = fs::File::open(self.photos.join(&item.object)).unwrap();
             if !take(item, &mut file) {
                 break;

@@ -8,9 +8,13 @@
 //! - [`Journal`] is for what nothing inside of a process can catch, such as a decoder of the
 //!   system or a driver that takes the program down. It knows at the next start which files were
 //!   open then.
+//! - [`whole`] writes small files so that no crash and no power failure leaves half of one.
 //! - [`Patience`] says when to stop going on.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 mod journal;
+pub mod whole;
 
 pub use journal::{Inside, Journal, Past};
 

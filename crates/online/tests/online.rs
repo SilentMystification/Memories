@@ -1,5 +1,7 @@
 //! Against a server on this computer. No test asks GitHub.
 
+#![allow(clippy::disallowed_methods)]
+
 use memories_online::update::{clear_up, Looked, Release, Track};
 use memories_online::{is_wanted, Error, Online, Wanted};
 use std::collections::HashMap;

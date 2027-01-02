@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use memories_core::{PhotoId, ThumbSize};
 use memories_testkit::Rng;
 use memories_thumbdb::{level_len, stored_sizes, Error, Options, ThumbDb};

@@ -348,7 +348,7 @@ fn make(
         written
             .and_then(|file| file.sync_all())
             .map_err(file_error)?;
-        fs::rename(&part, &path).map_err(file_error)
+        memories_faults::whole::rename(&part, &path).map_err(file_error)
     };
     let result = made();
     if result.is_err() {
@@ -432,7 +432,7 @@ pub fn restore(library: &Path, folder: &Path, backup: &Path) -> Result<(), Error
     for file in companions(&catalog) {
         remove(&file)?;
     }
-    fs::rename(&part, &catalog).map_err(file_error)
+    memories_faults::whole::rename(&part, &catalog).map_err(file_error)
 }
 
 /// The highest number that a photo has had.

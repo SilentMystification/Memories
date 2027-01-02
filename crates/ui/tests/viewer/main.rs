@@ -1,5 +1,7 @@
 //! Drives the whole interface without a window, as fingers, mouse and keys do.
 
+#![allow(clippy::disallowed_methods)]
+
 mod chaos;
 mod choosing;
 mod duplicates;

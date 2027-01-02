@@ -272,7 +272,7 @@ impl Journal {
         let all = state.suspects.iter();
         let all: String = all.map(|(key, suspect)| line(key, suspect)).collect();
         let text = format!("{}\t{}\n{all}", self.version, state.early);
-        if let Err(error) = fs::write(file, text) {
+        if let Err(error) = crate::whole::replace(&file, text.as_bytes()) {
             debug!("files that end the program are not remembered: {error}");
         }
     }

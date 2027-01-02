@@ -1,6 +1,8 @@
 //! The app itself: windows, input, and what differs between systems. A library,
 //! because Android starts it that way.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 mod awake;
 mod messages;

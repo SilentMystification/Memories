@@ -6,6 +6,8 @@
 //! `countryInfo.txt` from <https://download.geonames.org/export/dump/>. If that cannot
 //! be reached, `tools/from_packages.py` makes them from other packages.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 

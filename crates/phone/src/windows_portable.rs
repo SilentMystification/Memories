@@ -75,25 +75,61 @@ impl Open {
         }
     }
 
-    fn children(&self, parent: PCWSTR, go_on: &dyn Fn() -> bool) -> Vec<String> {
+    fn children(
+        &self,
+        parent: PCWSTR,
+        go_on: &dyn Fn() -> bool,
+    ) -> windows::core::Result<Vec<String>> {
         let mut out = Vec::new();
         // SAFETY: the parent ends with a zero, and the ids are taken over.
         unsafe {
-            let Ok(all) = self.content.EnumObjects(0, parent, None) else {
-                return out;
-            };
+            let all = self.content.EnumObjects(0, parent, None)?;
             while go_on() && out.len() < MOST {
                 let mut some = [PWSTR::null(); 32];
                 let mut count = 0;
                 let result = all.Next(&mut some, &mut count);
                 let count = (count as usize).min(some.len());
                 out.extend(some[..count].iter().map(|id| take(*id)));
-                if result.is_err() || count == 0 {
+                result.ok()?;
+                if count == 0 {
                     break;
                 }
             }
         }
-        out
+        Ok(out)
+    }
+
+    /// After something failed: nothing, if the device is still there, so that only this one
+    /// thing cannot be read.
+    fn is_there(&self) -> Result<(), String> {
+        match self.children(WPD_DEVICE_OBJECT_ID, &|| true) {
+            Ok(storages) if !storages.is_empty() => Ok(()),
+            _ => Err("the device does not answer any more".into()),
+        }
+    }
+
+    /// The folders with photos at the top of each storage, with their names.
+    fn tops(&self, go_on: &dyn Fn() -> bool) -> Result<Vec<(String, String)>, String> {
+        let mut out = Vec::new();
+        // A locked phone may refuse even this.
+        let storages = self.children(WPD_DEVICE_OBJECT_ID, go_on);
+        for storage in storages.unwrap_or_default() {
+            let storage = HSTRING::from(&*storage);
+            let Ok(tops) = self.children(PCWSTR(storage.as_ptr()), go_on) else {
+                self.is_there()?;
+                continue;
+            };
+            for top in tops {
+                match self.about(&top) {
+                    Some((name, true, ..)) if holds_photos(&name) && is_usable(&name) => {
+                        out.push((top, name));
+                    }
+                    Some(_) => {}
+                    None => self.is_there()?,
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Name, whether it is a folder, size and time.
@@ -171,51 +207,60 @@ impl Phones for Portable {
         found.unwrap_or_default()
     }
 
+    fn shows_photos(&self, id: &str) -> bool {
+        start();
+        let tops = Open::new(id).map_err(text).and_then(|o| o.tops(&|| true));
+        tops.is_ok_and(|tops| !tops.is_empty())
+    }
+
     fn files(&self, id: &str, go_on: &dyn Fn() -> bool) -> Result<Vec<Item>, String> {
         start();
         let open = Open::new(id).map_err(text)?;
         let mut out = Vec::new();
         let mut seen = 0;
-        // Below the device are its storages, and below those the folders.
-        for storage in open.children(WPD_DEVICE_OBJECT_ID, go_on) {
-            let storage = HSTRING::from(&*storage);
-            let mut pending = Vec::new();
-            for top in open.children(PCWSTR(storage.as_ptr()), go_on) {
-                if let Some((name, true, ..)) = open.about(&top) {
-                    if holds_photos(&name) && is_usable(&name) {
-                        let path = match name.eq_ignore_ascii_case("DCIM") {
-                            true => "DCIM".to_owned(),
-                            false => format!("DCIM/{name}"),
-                        };
-                        pending.push((top, path, 0));
-                    }
+        let tops = open.tops(go_on)?.into_iter().map(|(top, name)| {
+            let path = match name.eq_ignore_ascii_case("DCIM") {
+                true => "DCIM".to_owned(),
+                false => format!("DCIM/{name}"),
+            };
+            (top, path, 0)
+        });
+        let mut pending: Vec<_> = tops.collect();
+        while let Some((folder, path, depth)) = pending.pop() {
+            let folder = HSTRING::from(&*folder);
+            let Ok(children) = open.children(PCWSTR(folder.as_ptr()), go_on) else {
+                open.is_there()?;
+                continue;
+            };
+            for child in children {
+                seen += 1;
+                if seen > MOST {
+                    return Err("there are too many files".into());
+                }
+                let Some((name, is_folder, size, modified)) = open.about(&child) else {
+                    open.is_there()?;
+                    continue;
+                };
+                if !is_usable(&name) || name.starts_with('.') {
+                    continue;
+                }
+                let path = format!("{path}/{name}");
+                if !is_folder {
+                    out.push(Item {
+                        object: child,
+                        path,
+                        size,
+                        modified,
+                    });
+                } else if depth < DEEPEST {
+                    pending.push((child, path, depth + 1));
+                }
+                if !go_on() {
+                    break;
                 }
             }
-            while let Some((folder, path, depth)) = pending.pop() {
-                let folder = HSTRING::from(&*folder);
-                for child in open.children(PCWSTR(folder.as_ptr()), go_on) {
-                    seen += 1;
-                    if !go_on() || seen > MOST {
-                        return Err("the search was stopped".into());
-                    }
-                    let Some((name, is_folder, size, modified)) = open.about(&child) else {
-                        continue;
-                    };
-                    if !is_usable(&name) || name.starts_with('.') {
-                        continue;
-                    }
-                    let path = format!("{path}/{name}");
-                    if !is_folder {
-                        out.push(Item {
-                            object: child,
-                            path,
-                            size,
-                            modified,
-                        });
-                    } else if depth < DEEPEST {
-                        pending.push((child, path, depth + 1));
-                    }
-                }
+            if !go_on() {
+                return Err("the search was stopped".into());
             }
         }
         Ok(out)

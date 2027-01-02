@@ -4,6 +4,8 @@
 //! all of them are safe on the UI thread. One coordinator thread owns the state
 //! and gives the work to a [`memories_scheduler::Scheduler`].
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 mod album;
 mod best_shot;
 mod brackets;

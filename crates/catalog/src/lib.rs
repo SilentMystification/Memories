@@ -5,6 +5,8 @@
 //! transaction. After each transaction a new immutable [`Snapshot`] is
 //! published; readers keep using the one they have.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 pub mod backup;
 mod clocks;
 mod column;

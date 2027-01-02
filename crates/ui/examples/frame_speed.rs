@@ -8,6 +8,8 @@
 //! those of the processor and the GPU together. The folder is only read. Without one,
 //! small synthetic photos are used. For 60 frames per second a frame may take 16 ms.
 
+#![allow(clippy::disallowed_methods)]
+
 use memories_engine::{Engine, GpuImport};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};

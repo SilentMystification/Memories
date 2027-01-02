@@ -1,6 +1,8 @@
 //! Makes the pictures that stand for videos: `video_pictures <folder> <file>...` writes
 //! them into the folder as `0.ppm`, `1.ppm` and so on.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::path::Path;
 
 fn main() {

@@ -469,6 +469,8 @@ pub(crate) struct Planned {
     pub rest: usize,
     /// What could not be looked at, because its disk is away.
     pub away: Vec<Need>,
+    /// The phone did not answer any more.
+    pub stuck: bool,
 }
 
 impl Planned {
@@ -480,6 +482,7 @@ impl Planned {
             result,
             rest: 0,
             away: Vec::new(),
+            stuck: false,
         }
     }
 }
@@ -795,6 +798,7 @@ impl Context {
                         result,
                         rest,
                         away: gone,
+                        stuck: false,
                     }));
                 }
             }
@@ -833,7 +837,7 @@ impl Context {
             }
             Work::Bring(shots, how, into, needs) => {
                 let mut result = Brought::default();
-                let mut places = Vec::new();
+                let (mut places, mut half) = (Vec::new(), Vec::new());
                 let snapshot = self.catalog.snapshot();
                 let recent = unhashed_sizes(&snapshot);
                 // At the place of a disk that has left can be another one, or an empty folder.
@@ -857,16 +861,17 @@ impl Context {
                         }
                         let mut from = Vec::new();
                         let placed = shot.placed();
-                        let mut brought =
-                            bring::bring(&placed, *how, &known, &mut from, &mut places);
+                        let mut try_it = || {
+                            bring::bring(&placed, *how, &known, &mut from, &mut places, &mut half)
+                        };
+                        let mut brought = try_it();
                         if brought.failed > 0 && !all.iter().any(|file| reach.lost(file)) && !lost()
                         {
                             // A disk can also leave for a moment. If nothing was moved yet, all
                             // of it can be done again.
                             if all.iter().all(|file| file.exists()) {
                                 warn!("a photo is copied once more");
-                                brought =
-                                    bring::bring(&placed, *how, &known, &mut from, &mut places);
+                                brought = try_it();
                             }
                         }
                         let whole = brought.failed == 0;
@@ -903,7 +908,7 @@ impl Context {
                         result.add(brought);
                     }
                 }
-                self.done(Command::Brought(result, places, reach.away()));
+                self.done(Command::Brought(result, [places, half], reach.away()));
             }
             Work::Layout {
                 request,
@@ -1021,10 +1026,10 @@ impl Context {
                 let back = paused.iter().filter_map(|(id, needs)| {
                     memories_scheduler::alive();
                     let now = |need: &Need| {
-                        let staged = phones::is_staged(&self.library, &need.path);
-                        if staged && !phones::is_connected(&self.library, &*self.phones, &need.path)
-                        {
-                            return None;
+                        if phones::is_staged(&self.library, &need.path) {
+                            // Our own folder, which is made when it is needed.
+                            let ready = phones::is_ready(&self.library, &*self.phones, &need.path);
+                            return ready.then(|| (need.path.clone(), need.path.clone()));
                         }
                         Some((need.path.clone(), need.now(&volumes)?))
                     };
@@ -1661,7 +1666,13 @@ impl Context {
         let part = to.with_extension("part");
         let copied = std::fs::create_dir_all(second)
             .and_then(|()| std::fs::copy(&made, &part))
-            .and_then(|_| std::fs::rename(&part, &to));
+            .and_then(|_| {
+                let file = std::fs::File::options().write(true).open(&part)?;
+                file.sync_all()
+            })
+            // A stick can give back something else than what it got.
+            .and_then(|()| backup::check(&part).map_err(std::io::Error::other))
+            .and_then(|()| memories_faults::whole::rename(&part, &to));
         if let Err(error) = copied {
             let _ = std::fs::remove_file(&part);
             let place = second.display();

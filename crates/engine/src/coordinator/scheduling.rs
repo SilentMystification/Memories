@@ -598,16 +598,22 @@ impl Coordinator {
         let target = done.away.iter().any(|need| need.target);
         let mut request = done.request;
         let mut paths = std::mem::take(&mut request.paths);
+        let before = paths.len();
         if !target {
             // The others are done.
             paths.retain(|path| done.away.iter().any(|need| need.path == *path));
         }
+        let all_again = paths.len() == before;
         let task = Asked::Bring(paths.clone(), done.how, done.into.clone());
         self.unfinished.change(request.id, task);
         request.seen.extend(done.places.iter().cloned());
         request.left = done.photos.saturating_sub(all);
         request.before = Some(std::process::id());
         (request.so_far, request.places) = (done.result, done.places);
+        if all_again {
+            // So are those that failed.
+            (request.so_far.failed, request.so_far.error) = (0, None);
+        }
         // They are looked at again.
         request.so_far.others = 0;
         if !target && request.so_far.photos > 0 {

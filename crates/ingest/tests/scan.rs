@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use memories_catalog::FileRecord;
 use memories_core::PhotoId;
 use memories_ingest::{compare, scan, Changes, FoundFile};

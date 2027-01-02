@@ -474,7 +474,7 @@ fn hand_over() -> Option<()> {
         // SAFETY: the system has just given it away, and nobody else closes it.
         let mut to = unsafe { std::fs::File::from_raw_fd(file) };
         let none = || std::io::Error::other("no folder");
-        std::fs::write(package_note().ok_or_else(none)?, &address)?;
+        memories_faults::whole::replace(&package_note().ok_or_else(none)?, address.as_bytes())?;
         let mut from = std::fs::File::open(package().ok_or_else(none)?)?;
         std::io::copy(&mut from, &mut to)?;
         to.sync_all()

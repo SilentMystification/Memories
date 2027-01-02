@@ -4,6 +4,7 @@
 use crate::bring::Brought;
 use crate::coordinator::Command;
 use crate::lightroom::Outcome;
+use crate::reach::Need;
 use crate::work::{Events, Work};
 use crate::{Event, Update};
 use memories_core::PhotoId;
@@ -163,6 +164,15 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         Work::Metadata(_, files, _) => {
             vec![Tell(Command::MetadataRead(files.len(), files.len()))]
         }
+        // A phone that leaves or breaks can hang its driver. The import waits until it answers.
+        Work::Plan(paths, by, into, ..) if paths.iter().any(|p| crate::phones::is_stage(p)) => {
+            let nothing = crate::work::Planned {
+                away: paths.iter().map(|p| Need::new(p, false)).collect(),
+                stuck: true,
+                ..crate::work::Planned::nothing(by.0, into, Brought::default())
+            };
+            vec![Tell(Command::Planned(nothing))]
+        }
         Work::Plan(_, by, into, ..) => {
             let nothing = Brought {
                 error: Some(why.into()),
@@ -177,7 +187,11 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
                 error: Some(why.into()),
                 ..Default::default()
             };
-            vec![Tell(Command::Brought(nothing, Vec::new(), Vec::new()))]
+            vec![Tell(Command::Brought(
+                nothing,
+                Default::default(),
+                Vec::new(),
+            ))]
         }
         Work::Export(photo, ..) => {
             vec![Tell(Command::Exported(*photo, Err(why.into()), Vec::new()))]

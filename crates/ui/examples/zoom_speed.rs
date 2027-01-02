@@ -12,6 +12,8 @@
 //! "needed" is when a photo outgrew its thumbnail, and "blurry" how long after
 //! that the original started to show.
 
+#![allow(clippy::disallowed_methods)]
+
 use memories_engine::{Engine, GpuImport, PhotoId};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::exif::Exif;

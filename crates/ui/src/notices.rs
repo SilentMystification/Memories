@@ -1115,17 +1115,25 @@ impl Notices {
             }
         }
         for own in all {
+            let left = match own.left {
+                0 => "What is done stays".into(),
+                left => format!("{} left", counted(left, thing(own.what))),
+            };
             let (title, note, kind, more) = match &own.away {
+                Some(_) if own.phone => (
+                    format!("{} waits for the phone", deed(own.what)),
+                    format!(
+                        "Connect the phone and unlock it, and Memories continues by itself. {left}"
+                    ),
+                    Kind::Warning,
+                    Offer::Stop(own.id),
+                ),
                 Some(away) => (
                     format!("{} waits for a disk", deed(own.what)),
                     format!(
                         "{} is not there. Connect its disk, and Memories continues by itself. \
-                         {}",
+                         {left}",
                         away.display(),
-                        match own.left {
-                            0 => "What is done stays".into(),
-                            left => format!("{} left", counted(left, thing(own.what))),
-                        }
                     ),
                     Kind::Warning,
                     Offer::Stop(own.id),
@@ -2582,13 +2590,23 @@ mod tests {
             what: LongTask::Bring(Bring::Copy),
             left: 12,
             away: Some("/card".into()),
+            phone: false,
         };
         let asks = Pause {
             id: 4,
             what: LongTask::WriteTimes,
             left: 1,
             away: None,
+            phone: false,
         };
+        let phone = Pause {
+            id: 5,
+            phone: true,
+            ..waits.clone()
+        };
+        notices.paused(&[phone]);
+        let card = notices.cards.iter().find(|card| !card.closing).unwrap();
+        assert!(card.notice.title.ends_with("waits for the phone"));
         notices.paused(&[waits, asks.clone()]);
         let open = |notices: &Notices| {
             let cards = notices.cards.iter().filter(|card| !card.closing);

@@ -11,6 +11,8 @@
 //! Names are fixed texts in the code and the only addition is a number, so a recording
 //! never contains names of files, places or people.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -202,6 +204,8 @@ impl Recording {
         self.write_both(std::fs::File::create(path)?, path)
     }
 
+    // For whoever measures. It can be made again.
+    #[allow(clippy::disallowed_methods)]
     fn write_both(&self, trace: std::fs::File, path: &Path) -> io::Result<()> {
         let mut out = BufWriter::new(trace);
         self.write_trace(&mut out)?;

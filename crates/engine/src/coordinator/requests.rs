@@ -19,10 +19,15 @@ impl Coordinator {
             Command::DisksFound(id, needs) => self.unfinished.found(id, needs),
             Command::GoOn(id) => self.go_on(id, &[]),
             Command::DropPaused(id) => self.drop_paused(id),
-            Command::Planned(planned) => {
+            Command::Planned(mut planned) => {
                 let Some(mut request) = self.planning.take() else {
                     return;
                 };
+                request.stuck = if planned.stuck { request.stuck + 1 } else { 0 };
+                if request.stuck >= super::MOST_STUCK {
+                    planned.away.clear();
+                    planned.result.error = Some("the phone does not answer".into());
+                }
                 let mut result = std::mem::take(&mut request.so_far);
                 let places = std::mem::take(&mut request.places);
                 result.add(planned.result);
@@ -41,17 +46,22 @@ impl Coordinator {
                     request,
                 });
             }
-            Command::Brought(mut result, mut places, away) => {
+            Command::Brought(mut result, [mut places, half], away) => {
                 if let Some(bringing) = &mut self.bringing {
                     // Copied before a pause, and counted then.
-                    let seen = &bringing.request.seen;
-                    let again = |place: &&PathBuf| {
+                    let request = &mut bringing.request;
+                    let seen = &request.seen;
+                    let is_photo = |place: &PathBuf| {
                         let name = place.file_name().and_then(|name| name.to_str());
-                        seen.contains(*place) && name.is_some_and(crate::is_photo)
+                        name.is_some_and(crate::is_photo)
                     };
+                    let again = |place: &&PathBuf| seen.contains(*place) && is_photo(place);
                     let again = places.iter().filter(again).count();
                     result.known = result.known.saturating_sub(again);
                     places.retain(|place| !seen.contains(place));
+                    request.half.extend(half);
+                    let late = |place: &&PathBuf| request.half.remove(*place) && is_photo(place);
+                    result.were_half(places.iter().filter(late).count());
                     bringing.places.extend(places);
                     bringing.jobs -= 1;
                     bringing.result.add(result);

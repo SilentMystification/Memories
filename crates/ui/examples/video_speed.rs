@@ -8,6 +8,8 @@
 //! The file is only read. Without one, videos of JPEGs are made and measured. `late` are frames
 //! of more than 16.7 ms, `pictures` how many of the video reached the screen in a second.
 
+#![allow(clippy::disallowed_methods)]
+
 use memories_engine::{Engine, GpuImport};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};

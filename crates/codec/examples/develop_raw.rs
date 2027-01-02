@@ -2,6 +2,8 @@
 //! preview of the camera. With `MEMORIES_OUT`, writes both as PNG files into that folder:
 //! `cargo run --profile quick -p memories-codec --example develop_raw -- photo.arw`
 
+#![allow(clippy::disallowed_methods)]
+
 use memories_codec::develop::{develop, develop_rgba, Sensor};
 use memories_codec::image::{decode, Image};
 use memories_codec::{encode, raw};
