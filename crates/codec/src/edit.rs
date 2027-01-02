@@ -86,7 +86,8 @@ impl Glass {
     /// the steps from there to red and to blue.
     fn place(&self, x: f32, y: f32) -> (f32, f32, f32, [[f32; 2]; 2]) {
         let (dx, dy) = (x - self.middle[0], y - self.middle[1]);
-        let at = (dx.hypot(dy) / self.corner).min(1.0) * Self::STEPS as f32;
+        // Not `hypot`, which is made for extreme numbers and takes most of the time then.
+        let at = ((dx * dx + dy * dy).sqrt() / self.corner).min(1.0) * Self::STEPS as f32;
         let (low, part) = (at as usize, at.fract());
         let (a, b) = (self.steps[low], self.steps[low + 1]);
         let [scale, gain, red, blue] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
@@ -175,7 +176,8 @@ impl Places {
                     let mut color = mixed(pixels, (w, h), sx, sy);
                     if glass.apart {
                         for (c, [dx, dy]) in [0, 2].into_iter().zip(away) {
-                            color[c] = mixed(pixels, (w, h), sx + dx, sy + dy)[c];
+                            let [one] = between(pixels, (w, h), [c], sx + dx, sy + dy);
+                            color[c] = one;
                         }
                     }
                     *out = color.map(|value| (value * gain + 0.5) as u8);
@@ -187,7 +189,19 @@ impl Places {
 
 /// Between the four pixels around a place, or at the nearest edge.
 #[inline]
-fn mixed(pixels: &[[u8; 3]], (w, h): (usize, usize), x: f32, y: f32) -> [f32; 3] {
+fn mixed(pixels: &[[u8; 3]], size: (usize, usize), x: f32, y: f32) -> [f32; 3] {
+    between(pixels, size, [0, 1, 2], x, y)
+}
+
+/// The same for some of the colors.
+#[inline(always)]
+fn between<const N: usize>(
+    pixels: &[[u8; 3]],
+    (w, h): (usize, usize),
+    colors: [usize; N],
+    x: f32,
+    y: f32,
+) -> [f32; N] {
     let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
     let (left, top) = (x as usize, y as usize);
     let (right, low) = ((left + 1).min(w - 1), (top + 1).min(h - 1));
@@ -198,7 +212,7 @@ fn mixed(pixels: &[[u8; 3]], (w, h): (usize, usize), x: f32, y: f32) -> [f32; 3]
         (pixels[low * w + left], (1.0 - u) * v),
         (pixels[low * w + right], u * v),
     ];
-    std::array::from_fn(|c| four.iter().map(|(p, part)| p[c] as f32 * part).sum())
+    colors.map(|c| four.iter().map(|(p, part)| p[c] as f32 * part).sum())
 }
 
 /// Everything about the light in tables.

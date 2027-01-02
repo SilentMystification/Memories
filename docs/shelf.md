@@ -27,7 +27,7 @@ The user agreed to leave these for a session on a real computer or phone.
 |---|---|---|
 | **Wireless sync from a phone** | One way, from the phone to the computer. Not built. | An Android phone; an iPhone also needs signing |
 | **Lightroom looks** | Show photos with the edits that were made in Lightroom. | A Lightroom catalog for tests |
-| **RAW and HEIC on the graphics card** | Faster full-size photos. | A real graphics card |
+| **RAW on the graphics card** | Faster full-size photos. The processor needs 100 ms for 24 MP on the laptop, so it only helps if the picture stays on the card that draws: see "What the processor does" in `architecture.md`. HEIC is done on Windows. | A decision, because the way of opened photos has to change |
 | **Search by content on the graphics card** | `shows:cat` works today, on the processor. | A real graphics card |
 
 ## Agreed, not built yet

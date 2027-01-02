@@ -21,6 +21,25 @@ use std::sync::{Mutex, PoisonError};
 /// are done.
 pub type Split<'a> = &'a dyn Fn(usize, &(dyn Fn(usize) + Sync));
 
+/// What this gives for each number below a count, in their order.
+pub(crate) fn each<T: Send>(
+    split: Split,
+    count: usize,
+    make: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    let made: Vec<Mutex<Option<T>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    split(count, &|i| {
+        let one = make(i);
+        *made[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(one);
+    });
+    let made = made.into_iter().map(|one| one.into_inner());
+    made.map(|one| {
+        one.unwrap_or_else(PoisonError::into_inner)
+            .expect("all are made")
+    })
+    .collect()
+}
+
 /// Bytes of a piece at least. Falling into step takes a few hundred.
 const PIECE: u32 = 32 << 10;
 const MOST_PIECES: u32 = 64;

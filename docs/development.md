@@ -66,6 +66,7 @@ cargo run --release -p memories-codec --example load_speed -- PHOTO.jpg
 cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHOTOS
 cargo run --release -p memories-ui --example frame_speed
 cargo run --release -p memories-ui --example crowd_speed -- 200000
+cargo run --release -p memories-codec --example stages
 cargo run --release -p memories-codec --example stereo_speed -- PICTURE.mpo
 cargo run --release -p memories-ui --example large_library -- 1000000
 ```

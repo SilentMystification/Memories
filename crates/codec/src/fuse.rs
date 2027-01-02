@@ -8,7 +8,7 @@
 //! 4. Fine structures of the whole photos are added in the same shares.
 
 use crate::image::Image;
-use crate::jpeg::cpu::Split;
+use crate::jpeg::cpu::{each, Split};
 
 /// Why there is no result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -603,17 +603,18 @@ fn stayed(photo: &Colors, middle: &Colors) -> Vec<f32> {
 }
 
 /// Merges small versions at all sizes of structures.
-fn blend(photos: &[Colors], shares: &[Vec<f32>]) -> Colors {
+fn blend(photos: &[Colors], shares: &[Vec<f32>], run: Split) -> Colors {
     let (width, height) = (photos[0].width, photos[0].height);
-    let mut sums: Vec<Grid<[f32; 3]>> = Vec::new();
-    for (photo, share) in photos.iter().zip(shares) {
-        let mut photo = photo.clone();
+    // The structures of each photo, from the finest to the coarsest, times their shares.
+    let parts = each(run, photos.len(), |i| {
+        let mut photo = photos[i].clone();
         let mut share = Grid {
             width,
             height,
-            cells: share.iter().map(|v| [*v]).collect(),
+            cells: shares[i].iter().map(|v| [*v]).collect(),
         };
-        for level in 0.. {
+        let mut levels = Vec::new();
+        loop {
             let last = photo.width.min(photo.height) <= 2;
             let next = reduced(&photo);
             let mut detail = photo;
@@ -623,21 +624,23 @@ fn blend(photos: &[Colors], shares: &[Vec<f32>]) -> Colors {
                     (0..3).for_each(|c| own[c] -= soft[c]);
                 }
             }
-            if sums.len() == level {
-                sums.push(Grid {
-                    width: detail.width,
-                    height: detail.height,
-                    cells: vec![[0.0; 3]; detail.cells.len()],
-                });
+            for (own, [share]) in detail.cells.iter_mut().zip(&share.cells) {
+                own.iter_mut().for_each(|v| *v *= share);
             }
-            let cells = sums[level].cells.iter_mut();
-            for ((sum, own), [share]) in cells.zip(&detail.cells).zip(&share.cells) {
-                (0..3).for_each(|c| sum[c] += own[c] * share);
-            }
+            levels.push(detail);
             if last {
-                break;
+                return levels;
             }
             (photo, share) = (next, reduced(&share));
+        }
+    });
+    let mut parts = parts.into_iter();
+    let mut sums = parts.next().expect("at least one photo");
+    for levels in parts {
+        for (sums, own) in sums.iter_mut().zip(levels) {
+            for (sum, own) in sums.cells.iter_mut().zip(own.cells) {
+                (0..3).for_each(|c| sum[c] += own[c]);
+            }
         }
     }
     let mut out = sums.pop().expect("at least one level");
@@ -691,12 +694,13 @@ pub fn fuse(photos: &[Image], middle: usize, run: Split) -> Result<Image, Troubl
         let all = halves(Plane::of(photo), 160);
         all.into_iter().map(Plane::ranked).collect()
     };
-    let base = planes(first);
+    let planes = each(run, photos.len(), |i| planes(&photos[i]));
+    let base = &planes[middle];
     let mut ways = Vec::with_capacity(photos.len());
-    for (i, photo) in photos.iter().enumerate() {
+    for (i, own) in planes.iter().enumerate() {
         let way = match i == middle {
             true => Way::NONE,
-            false => align(&base, &planes(photo), run).ok_or(Trouble::OtherScene)?,
+            false => align(base, own, run).ok_or(Trouble::OtherScene)?,
         };
         // On a tripod nothing has to be computed, and nothing gets softer.
         let ends = [(0.0, 0.0), (size.0 as f32, 0.0), (0.0, size.1 as f32)];
@@ -706,15 +710,18 @@ pub fn fuse(photos: &[Image], middle: usize, run: Split) -> Result<Image, Troubl
         });
         ways.push(if still { Way::NONE } else { way });
     }
-    drop(base);
+    drop(planes);
 
     let layers: Vec<Colors> = photos
         .iter()
         .zip(&ways)
         .map(|(photo, way)| small(photo, *way, run))
         .collect();
-    let mut shares: Vec<Vec<f32>> = layers.iter().map(quality).collect();
-    for (i, share) in shares.iter_mut().enumerate().filter(|(i, _)| *i != middle) {
+    let mut shares: Vec<Vec<f32>> = each(run, layers.len(), |i| {
+        let mut share = quality(&layers[i]);
+        if i == middle {
+            return share;
+        }
         let stayed = stayed(&layers[i], &layers[middle]);
         // Outside of a photo there is only its edge.
         let inside = |cell: usize| {
@@ -727,12 +734,13 @@ pub fn fuse(photos: &[Image], middle: usize, run: Split) -> Result<Image, Troubl
         };
         let cells = share.iter_mut().zip(stayed).enumerate();
         cells.for_each(|(cell, (share, stayed))| *share *= stayed * inside(cell));
-    }
+        share
+    });
     for cell in 0..shares[0].len() {
         let sum: f32 = shares.iter().map(|share| share[cell]).sum();
         shares.iter_mut().for_each(|share| share[cell] /= sum);
     }
-    let mut blended = blend(&layers, &shares);
+    let mut blended = blend(&layers, &shares, run);
     tame(&mut blended);
     // Fine structures change their source more softly than from cell to cell.
     let soft = |share: &Vec<f32>| {
@@ -743,7 +751,7 @@ pub fn fuse(photos: &[Image], middle: usize, run: Split) -> Result<Image, Troubl
         };
         enlarged(&reduced(&grid), grid.width, grid.height)
     };
-    let shares: Vec<Grid<[f32; 1]>> = shares.iter().map(soft).collect();
+    let shares: Vec<Grid<[f32; 1]>> = each(run, shares.len(), |i| soft(&shares[i]));
 
     let (width, height) = (size.0 as usize, size.1 as usize);
     let columns: Vec<_> = (0..width)

@@ -7,6 +7,9 @@
 //! which gives the view from any place between the eyes.
 
 use crate::image::Image;
+use crate::jpeg::cpu::{each, Split};
+use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
 
 /// Longest side of the pictures that are compared. Larger ones gain little.
 const LONGEST: u32 = 400;
@@ -41,21 +44,27 @@ pub struct Depth {
 }
 
 /// Compares the pictures for the left and the right eye, which must have the same size.
-pub fn depth(left: &Image, right: &Image) -> Option<Depth> {
+pub fn depth(left: &Image, right: &Image, run: Split) -> Option<Depth> {
     let size = (left.width, left.height);
     if size != (right.width, right.height) || left.width.min(left.height) < SMALLEST {
         return None;
     }
-    let detailed = [left, right].map(|image| within(image, DETAILED));
-    let mut pair = detailed.each_ref().map(|image| within(image, LONGEST));
-    let first = coarse(&pair);
+    let detailed = both(run, |i| within([left, right][i], DETAILED));
+    let mut pair = both(run, |i| within(&detailed[i], LONGEST));
+    let first = coarse(&pair, run);
     let across = (first.range[1] - first.range[0]) * pair[0].width as f32;
     if across > MOST as f32 {
         let longest = pair[0].width.max(pair[0].height) as f32;
         let longest = (longest * MOST as f32 / across) as u32;
         pair = pair.map(|image| within(&image, longest));
     }
-    Some(fine(&pair, &detailed, &first))
+    Some(fine(&pair, &detailed, &first, run))
+}
+
+/// Does something for each eye at the same time.
+fn both<T: Send>(run: Split, make: impl Fn(usize) -> T + Sync) -> [T; 2] {
+    let mut all = each(run, 2, make).into_iter();
+    std::array::from_fn(|_| all.next().expect("two of them"))
 }
 
 /// Not larger than that, unless a side would get too short.
@@ -152,14 +161,16 @@ struct Costs {
     data: Vec<u8>,
 }
 
+/// Rows that are worked out together.
+const BAND: usize = 24;
+
 /// Most that one pixel can cost, so that a few very different ones do not decide.
 const WORST: u8 = 60;
 
 impl Costs {
     /// `down` moves the right picture up by so many rows.
-    fn new(left: &[Plane], right: &[Plane], from: i32, n: usize, down: i32) -> Self {
+    fn new(left: &[Plane], right: &[Plane], from: i32, n: usize, down: i32, run: Split) -> Self {
         let (w, h) = (left[0].w, left[0].h);
-        let mut rows = vec![vec![0u8; w * n]; 3];
         let mut data = vec![0u8; w * h * n];
         let single = |y: usize, out: &mut [u8]| {
             out.fill(0);
@@ -185,28 +196,31 @@ impl Costs {
                 *value = (*value).min(WORST);
             }
         };
-        single(0, &mut rows[1]);
-        rows[0] = rows[1].clone();
-        let mut sums = vec![0u16; w * n];
-        for y in 0..h {
-            let below = (y + 1).min(h - 1);
-            let mut next = std::mem::take(&mut rows[2]);
-            single(below, &mut next);
-            rows[2] = next;
-            let three = rows[0].iter().zip(&rows[1]).zip(&rows[2]);
-            for (sum, ((&a, &b), &c)) in sums.iter_mut().zip(three) {
-                *sum = a as u16 + b as u16 + c as u16;
-            }
-            let out = &mut data[y * w * n..][..w * n];
-            for (x, out) in out.chunks_exact_mut(n).enumerate() {
-                let near = |x: usize| &sums[x * n..][..n];
-                let (a, b, c) = (near(x.saturating_sub(1)), near(x), near((x + 1).min(w - 1)));
-                for k in 0..n {
-                    out[k] = ((a[k] + b[k] + c[k]) / 4) as u8;
+        let bands: Vec<_> = data.chunks_mut(w * n * BAND).map(Mutex::new).collect();
+        run(bands.len(), &|band| {
+            let mut out = bands[band].lock().unwrap_or_else(PoisonError::into_inner);
+            let first = band * BAND;
+            let mut rows = vec![vec![0u8; w * n]; 3];
+            single(first.saturating_sub(1), &mut rows[0]);
+            single(first, &mut rows[1]);
+            let mut sums = vec![0u16; w * n];
+            for (y, out) in (first..).zip(out.chunks_exact_mut(w * n)) {
+                single((y + 1).min(h - 1), &mut rows[2]);
+                let three = rows[0].iter().zip(&rows[1]).zip(&rows[2]);
+                for (sum, ((&a, &b), &c)) in sums.iter_mut().zip(three) {
+                    *sum = a as u16 + b as u16 + c as u16;
                 }
+                for (x, out) in out.chunks_exact_mut(n).enumerate() {
+                    let near = |x: usize| &sums[x * n..][..n];
+                    let (a, b, c) = (near(x.saturating_sub(1)), near(x), near((x + 1).min(w - 1)));
+                    for k in 0..n {
+                        out[k] = ((a[k] + b[k] + c[k]) / 4) as u8;
+                    }
+                }
+                rows.rotate_left(1);
             }
-            rows.rotate_left(1);
-        }
+        });
+        drop(bands);
         Self {
             w,
             h,
@@ -265,12 +279,35 @@ fn follow(
     smallest
 }
 
-/// Sums over eight ways to each pixel.
-fn aggregate(costs: &Costs, luma: &Plane) -> Vec<i16> {
+/// Sums over eight ways to each pixel. Two go along the rows, three come from above and three
+/// from below. These do not need each other, but each of them goes from row to row.
+fn aggregate(costs: &Costs, luma: &Plane, run: Split) -> Vec<i16> {
+    let parts = each(run, 3, |part| match part {
+        0 => along(costs, luma, [false, true], [true, false]),
+        1 => along(costs, luma, [false], [false, true]),
+        _ => along(costs, luma, [true], [false, true]),
+    });
+    let mut parts = parts.into_iter();
+    let mut sums = parts.next().unwrap_or_default();
+    for part in parts {
+        for (sum, part) in sums.iter_mut().zip(part) {
+            *sum += part;
+        }
+    }
+    sums
+}
+
+/// In these directions, the way along the rows or those from the next row, or both.
+fn along<const N: usize>(
+    costs: &Costs,
+    luma: &Plane,
+    directions: [bool; N],
+    [in_row, across]: [bool; 2],
+) -> Vec<i16> {
     let Costs { w, h, n, .. } = *costs;
     let mut sums = vec![0i16; w * h * n];
     let jump = |a: u8, b: u8| (JUMP - 3 * a.abs_diff(b) as i16).max(2 * STEP + 4);
-    for backwards in [false, true] {
+    for backwards in directions {
         let new = || std::array::from_fn::<Line, 3, _>(|_| Line::new(w, n));
         let (mut before, mut now) = (new(), new());
         let mut beside = [vec![0i16; n + 2], vec![0i16; n + 2]];
@@ -293,9 +330,14 @@ fn aggregate(costs: &Costs, luma: &Plane) -> Vec<i16> {
                 } else {
                     x.saturating_sub(1)
                 };
-                let [last, next] = &mut beside;
-                least = follow(cost, last, least, jump(here[x], here[near]), next, sum);
-                beside.swap(0, 1);
+                if in_row {
+                    let [last, next] = &mut beside;
+                    least = follow(cost, last, least, jump(here[x], here[near]), next, sum);
+                    beside.swap(0, 1);
+                }
+                if !across {
+                    continue;
+                }
                 // From the three pixels above, or below.
                 for (way, from) in [x.wrapping_sub(1), x, x + 1].into_iter().enumerate() {
                     let from = if from < w { from } else { x };
@@ -322,15 +364,30 @@ const NONE: f32 = f32::MIN;
 
 /// The best disparity of each pixel in both pictures, in pixels. Those that the other one does
 /// not confirm are [`NONE`].
-fn best(costs: &Costs, sums: &[i16]) -> [Vec<f32>; 2] {
-    let Costs { w, h, n, from, .. } = *costs;
-    let mut maps = [vec![NONE; w * h], vec![NONE; w * h]];
+fn best(costs: &Costs, sums: &[i16], run: Split) -> [Vec<f32>; 2] {
+    let Costs { w, h, .. } = *costs;
+    let bands = each(run, h.div_ceil(BAND), |band| {
+        best_of(costs, sums, band * BAND..((band + 1) * BAND).min(h))
+    });
+    let mut maps = [(); 2].map(|()| Vec::with_capacity(w * h));
+    for band in bands {
+        maps.iter_mut()
+            .zip(band)
+            .for_each(|(map, band)| map.extend(band));
+    }
+    maps
+}
+
+/// In these rows.
+fn best_of(costs: &Costs, sums: &[i16], rows: Range<usize>) -> [Vec<f32>; 2] {
+    let Costs { w, n, from, .. } = *costs;
+    let mut maps = [(); 2].map(|()| vec![NONE; w * rows.len()]);
     // The least sum so far with its disparity in the lower bits.
     let packed = |sum: i16, k: usize| (sum as i32) << 8 | k as i32;
     let disparity = |packed: i32| (packed & 255) as usize;
     let mut left = vec![0usize; w];
     let mut least = vec![0; w];
-    for y in 0..h {
+    for (line, y) in rows.enumerate() {
         let row = &sums[y * w * n..][..w * n];
         let of = |x: usize, k: usize| row[x * n + k];
         least.fill(i32::MAX);
@@ -370,12 +427,12 @@ fn best(costs: &Costs, sums: &[i16]) -> [Vec<f32>; 2] {
             let k = left[x];
             let there = x as i32 - from - k as i32;
             if (0..w as i32).contains(&there) && right[there as usize].abs_diff(k) <= 1 {
-                maps[0][y * w + x] = precise(x, k, 0);
+                maps[0][line * w + x] = precise(x, k, 0);
             }
             let k = right[x];
             let there = x as i32 + from + k as i32;
             if (0..w as i32).contains(&there) && left[there as usize].abs_diff(k) <= 1 {
-                maps[1][y * w + x] = precise(there as usize, k, 1);
+                maps[1][line * w + x] = precise(there as usize, k, 1);
             }
         }
     }
@@ -407,7 +464,7 @@ struct Coarse {
     map: Vec<f32>,
 }
 
-fn coarse(pair: &[Image; 2]) -> Coarse {
+fn coarse(pair: &[Image; 2], run: Split) -> Coarse {
     let (w, h) = (pair[0].width / COARSE, pair[0].height / COARSE);
     let small = pair.each_ref().map(|image| image.shrunk(w, h));
     let [left, right] = small.each_ref().map(features);
@@ -415,7 +472,7 @@ fn coarse(pair: &[Image; 2]) -> Coarse {
     let n = 2 * reach as usize + 1;
     let (mut found, mut least) = (None, u64::MAX);
     for down in [0, -1, 1, -2, 2] {
-        let costs = Costs::new(&left, &right, -reach, n, down);
+        let costs = Costs::new(&left, &right, -reach, n, down, run);
         let pixels = costs.data.chunks_exact(n);
         let total = pixels.map(|costs| costs.iter().fold(u8::MAX, |a, b| a.min(*b)) as u64);
         let total: u64 = total.sum();
@@ -424,8 +481,8 @@ fn coarse(pair: &[Image; 2]) -> Coarse {
         }
     }
     let (costs, down) = found.expect("one is the least");
-    let sums = aggregate(&costs, &luma(&small[0]));
-    let [map, _] = best(&costs, &sums);
+    let sums = aggregate(&costs, &luma(&small[0]), run);
+    let [map, _] = best(&costs, &sums, run);
     let all = sorted(map.iter().copied());
     // Not what few pixels say, and a little room at both ends.
     let room = 1.5;
@@ -567,7 +624,7 @@ fn leveled(image: &Image, skew: [f32; 3]) -> Image {
     out
 }
 
-fn fine(pair: &[Image; 2], detailed: &[Image; 2], first: &Coarse) -> Depth {
+fn fine(pair: &[Image; 2], detailed: &[Image; 2], first: &Coarse, run: Split) -> Depth {
     let [left, right] = pair;
     let w = left.width as usize;
     let skew = skew(&luma(left), &luma(right), first);
@@ -579,15 +636,15 @@ fn fine(pair: &[Image; 2], detailed: &[Image; 2], first: &Coarse) -> Depth {
     // As many as a processor compares at once.
     let n = n.next_multiple_of(16);
     let balanced = with_gain(left, gain);
-    let costs = Costs::new(&features(&balanced), &features(&right), from, n, 0);
-    let sums = aggregate(&costs, &luma(left));
-    let maps = best(&costs, &sums);
+    let [a, b] = both(run, |i| features([&balanced, &right][i]));
+    let costs = Costs::new(&a, &b, from, n, 0, run);
+    let sums = aggregate(&costs, &luma(left), run);
+    let maps = best(&costs, &sums, run);
     drop((costs, sums));
-    let [a, b] = maps;
-    let eyes = [
-        finished(a, left, &detailed[0]),
-        finished(b, &right, &leveled(&detailed[1], skew)),
-    ];
+    let eyes = both(run, |eye| match eye {
+        0 => finished(maps[0].clone(), left, &detailed[0]),
+        _ => finished(maps[1].clone(), &right, &leveled(&detailed[1], skew)),
+    });
     let (w, h) = (detailed[0].width as usize, detailed[0].height as usize);
     let all = eyes.iter().flatten();
     let range = all.fold([f32::MAX, f32::MIN], |[low, high], d| {
@@ -873,18 +930,22 @@ mod tests {
     use super::*;
     use memories_testkit::Rng;
 
+    fn alone(count: usize, run: &(dyn Fn(usize) + Sync)) {
+        (0..count).for_each(run);
+    }
+
     #[test]
     fn odd_pictures_do_no_harm() {
         let blank = Image::new(200, 100);
-        let found = depth(&blank, &blank).unwrap();
+        let found = depth(&blank, &blank, &alone).unwrap();
         assert!(found
             .eyes
             .iter()
             .flatten()
             .all(|d| d.is_finite() && d.abs() <= 0.3));
-        assert!(depth(&blank, &Image::new(100, 200)).is_none());
-        assert!(depth(&Image::new(3, 3), &Image::new(3, 3)).is_none());
-        assert!(depth(&Image::new(0, 0), &Image::new(0, 0)).is_none());
+        assert!(depth(&blank, &Image::new(100, 200), &alone).is_none());
+        assert!(depth(&Image::new(3, 3), &Image::new(3, 3), &alone).is_none());
+        assert!(depth(&Image::new(0, 0), &Image::new(0, 0), &alone).is_none());
         // Very long ones, and noise that has nothing in common.
         let mut rng = Rng(3);
         for (w, h) in [(3000, 32), (33, 1200), (97, 61)] {
@@ -893,7 +954,7 @@ mod tests {
                 image.rgb.fill_with(|| rng.next_u64() as u8);
                 image
             };
-            let found = depth(&noise(), &noise()).unwrap();
+            let found = depth(&noise(), &noise(), &alone).unwrap();
             assert!(found.eyes.iter().flatten().all(|d| d.is_finite()));
             assert_eq!(found.eyes[0].len(), (found.width * found.height) as usize);
         }

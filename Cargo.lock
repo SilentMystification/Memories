@@ -1713,6 +1713,7 @@ dependencies = [
  "memories-core",
  "memories-faults",
  "memories-gpu",
+ "memories-scheduler",
  "memories-testkit",
  "png",
  "re_rav1d",

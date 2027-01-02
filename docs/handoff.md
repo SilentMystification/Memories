@@ -18,6 +18,13 @@ Items 9 and 10 do a little in the usual tests and much in `.github/workflows/nig
 
 **Not tried for real:** a driver that crashes, an update that does not start, a phone or a disk that is pulled out, and a power cut. The tests pretend all of these.
 
+## Disks, threads and the graphics card, 2027-01-02
+On the branch `next`. The user asked for the disk and GPU issues, tight threads, and large tasks that go on by themselves after a disk was away.
+- **Disks:** eight copies at a time, and one after the other on hard disks (`turns.rs`). Measured on the NVMe drive of the laptop only. **Not measured:** a hard disk, a USB drive, a memory card and a network drive. Many hard disks at USB do not say what they are, and are treated like solid ones.
+- **Threads:** workers begin and end with the work, and the search for altered copies, merging and 3D use several.
+- **Graphics card:** measured and not built: developing RAW files and applying changes there. The reason is in `architecture.md`, "What the processor does". The colors of videos on Android need a phone to measure.
+- Decided against after a look: smaller entries of the table that draws all photos (32 bytes, 32 MB for a million), and narrower bands when changes are applied, because that goes row by row already.
+
 ## Failures and damaged libraries, 2027-01-01
 On the branch `next`; how it works is in `architecture.md`, "Failures" and "A damaged library".
 - **Not tried:** pulling out a real disk during an import, a move, an export, a copy to a second disk or a removal. The tests rename the folder that stands for the disk. Notes: an import that was interrupted can show as two imports, and after a restart, writing dates or `.xmp` files and removing duplicates need one click.
@@ -156,7 +163,7 @@ IES_CHAOS=30` runs it 30 times as long, `MEMORIES_SEED` chooses other actions. I
 **Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, "Consolidate Library", `raw-reader` (Sony RAW, format 15), `videos` with playing them (format 16), a faster change from the thumbnail to the photo, a smaller catalog (format 17), changes to photos (format 18), and imports with numbers, an overview, and cameras and dates that the user adds (formats 19 and 20), groups inside groups, the slideshow, the start screen, the map, and quick sorting. No branch with features is left. Their notes are in `docs/handoff/`.
 
 **To try on the laptop, because the cloud cannot:**
-- 3D pictures by touch and on a real GPU, with files of cameras other than the Nintendo 3DS, and pairs with an EXIF orientation. Thin things in front, such as a wire net, still tear. Finding the distances took 165 to 380 ms, the goal was 100 ms.
+- 3D pictures by touch and on a real GPU, with files of cameras other than the Nintendo 3DS, and pairs with an EXIF orientation. Thin things in front, such as a wire net, still tear. Finding the distances took 165 to 380 ms, the goal was 100 ms. Since 2027-01-02 several threads do it: 76 ms on the laptop for a made picture.
 - The timeline with a finger and with 1M photos, and how it looks in narrow windows.
 - "On this day" over midnight and after the computer slept.
 - Correcting the clock with a real camera, and whether other programs read the date in exported JPEGs.

@@ -42,7 +42,7 @@ fn main() {
         let mut found = None;
         for _ in 0..5 {
             let start = Instant::now();
-            found = stereo::depth(&left, &right);
+            found = stereo::depth(&left, &right, &|count, run| (0..count).for_each(run));
             fastest = fastest.min(start.elapsed().as_secs_f64() * 1000.0);
         }
         let Some(depth) = found else {

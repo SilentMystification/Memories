@@ -45,7 +45,14 @@ pub(crate) fn read(path: &Path, most: u32) -> Option<Stereo> {
     let [left, right] = mpo::eyes(&file).ok()?;
     let [left, right] = [eye(left)?, eye(right)?];
     Some(Stereo {
-        depth: depth(&left, &right)?,
+        depth: {
+            let crew = memories_scheduler::Crew::take(2);
+            let split = |count: usize, run: &(dyn Fn(usize) + Sync)| match &crew {
+                Some(crew) => crew.split(count, run),
+                None => (0..count).for_each(run),
+            };
+            depth(&left, &right, &split)?
+        },
         orientation: metadata.orientation.clamp(1, 8),
         eyes: [&left, &right].map(Rgba::from),
     })

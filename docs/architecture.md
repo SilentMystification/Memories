@@ -120,6 +120,19 @@ The test `a_drive_can_leave_at_any_moment` takes the drive away at 40 different 
 
 Import speed was the same with and without direct access, because decoding on the CPU is the limit: a 4-core machine then imported about 22 photos of 24 MP per second, which is 125 MB/s, and 32 since JPEGs are decoded at a reduced size. Drives will matter once the GPU decodes. Direct access still keeps a large import from emptying the file cache.
 
+**What the processor does, and why not the graphics card.** Measured with `stages` on 16 threads of the laptop, for 24 MP:
+
+| Step | 1 thread | 8 | 16 |
+|---|---|---|---|
+| Develop a RAW file | 613 ms | 142 | 100 |
+| Change the light | 187 | 37 | 24 |
+| Light and angle | 605 | 103 | 65 |
+| Light, angle and lens | 1458 | 252 | 153 |
+| Merge three exposures | 1253 | 342 | 294 |
+| Distances for 3D | 107 | 83 | 76 |
+
+Each of these happens once for a photo, while something is shown already: the preview of the RAW file, or the change in the editor, which a shader draws. Opened photos are in the memory of the processor first and are then copied to the card in parts, so a shader for one of these steps would have to bring 96 MB back, which takes a large part of the time that it saves. It would only be worth it if the picture stayed on the card that draws, and then first for RAW files. That was estimated, not built.
+
 **RAW.** The app shows the largest preview JPEG inside the file. For Sony files it also develops sensor data, see "RAW files" below. It reads the lists that TIFF-based formats and Fujifilm have, and searches the file if they name nothing large, as in Canon CR3. A RAW file next to a photo of the same name belongs to it and is not shown separately.
 
 **One photo per picture.** Files that show the same picture appear once, with their number in the corner; the menu opens all of them in a window. Damaged files come last. Otherwise the version shown has the most pixels. Of equally large ones, one with a date is preferred, then one in a connected folder, then the larger file, then the oldest in the catalog. If it lost its date or camera, it takes those of a copy, so it is grouped correctly. Identical files are known as soon as their thumbnails are made. Converted ones are searched for quietly when nothing else is to be done, and the result is stored.
